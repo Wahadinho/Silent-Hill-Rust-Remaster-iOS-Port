@@ -619,8 +619,9 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     }
     let drink = st(w).common_models[DRINK_MODEL];
     for (i, ((place, angles), taken)) in [(DRINK_1, DRINK_1_TAKEN), (DRINK_2, DRINK_2_TAKEN)].into_iter().enumerate() {
-        let [x, _, z] = w.harry.position;
-        if harry_in_chunk_from(x, 0, 0, -1, 1) && harry_in_chunk_from(z, 1, 7, -1, 7) && !flag(w, taken) {
+        // (Drawn from the chunks beside too while the ground under it is drawn: decision FARTHER.)
+        let gate = |x, z| harry_in_chunk_from(x, 0, 0, -1, 1) && harry_in_chunk_from(z, 1, 7, -1, 7);
+        if crate::maps::objects::drawn_from(w, place, gate) && !flag(w, taken) {
             map::add_one_of(w, drink, i, place, angles);
         }
     }

@@ -125,7 +125,13 @@ fn add(w: &mut World, model: usize, number: Option<u16>, at: &'static std::panic
     let Some(m) = w.map.objects.models.get(model) else { return };
     if m.location == Location::NotFound {
         let [hx, _, hz] = w.harry.position;
-        match w.map.chunks.object_model(&w.map.objects.items, &w.files, &m.name, hx, hz) {
+        // Looked for from where Harry stands (the game's rule), the chunks nearest him first. Outdoors an object outside
+        // his 40 m chunk (drawn from the chunks beside its own, decision FARTHER) is looked for from where it stands, so
+        // it finds the model a Harry beside it would, not another chunk's of the same name.
+        let chunk = |v: i32| v.div_euclid(40 * 4096);
+        let beside = w.map.chunks.exterior() && (chunk(position[0]) != chunk(hx) || chunk(position[2]) != chunk(hz));
+        let (lx, lz) = if beside { (position[0], position[2]) } else { (hx, hz) };
+        match w.map.chunks.object_model(&w.map.objects.items, &w.files, &m.name, lx, lz) {
             Some((location, number)) => {
                 let m = &mut w.map.objects.models[model];
                 m.location = location;

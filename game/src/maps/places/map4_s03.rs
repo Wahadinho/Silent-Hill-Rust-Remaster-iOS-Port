@@ -1130,42 +1130,46 @@ fn fence_falls(w: &mut World, s: &mut Services<'_>) {
 /// Draws the objects near Harry: the save point and the pick-ups by it; the fence; the rifle until taken, the wall.
 pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     let [x, _, z] = w.harry.position;
-    let by_save_point = harry_in_chunk(x, 6) && objects::in_chunk(z, 1, -1, 0, 0);
-    let by_fence = (harry_in_chunk(x, 4) || harry_in_chunk(x, 5)) && harry_in_chunk(z, -3);
-    let in_pit = (harry_in_chunk(x, 3) || harry_in_chunk(x, 4)) && harry_in_chunk(z, 4);
-    if by_save_point {
+    // Each thing drawn from its chunks, and from the chunks beside them too while the ground under it is drawn
+    // (decision FARTHER); the fence's fall, the collision and the rest keep Harry's own chunk.
+    let by_save_point = |x, z| harry_in_chunk(x, 6) && objects::in_chunk(z, 1, -1, 0, 0);
+    let by_fence = |x, z| (harry_in_chunk(x, 4) || harry_in_chunk(x, 5)) && harry_in_chunk(z, -3);
+    let in_pit = |x, z| (harry_in_chunk(x, 3) || harry_in_chunk(x, 4)) && harry_in_chunk(z, 4);
+    if objects::drawn_from(w, SAVE_POINT_AT.0, by_save_point) {
         let m = st(w).save_point_model;
         map::add_object(w, m, SAVE_POINT_AT.0, SAVE_POINT_AT.1);
     }
-    if by_fence {
+    if by_fence(x, z) {
         if flag(w, FENCE_GIVES_WAY) {
             fence_falls(w, s);
         } else {
             w.map.physics.set_flag_bits(crate::physics::FLAG_OBJECTS);
         }
-        let (m, y, tilt) = {
-            let state = st(w);
-            (state.fence_model, state.fence_y, state.fence_x_tilt)
-        };
+    }
+    let (m, y, tilt) = {
+        let state = st(w);
+        (state.fence_model, state.fence_y, state.fence_x_tilt)
+    };
+    if objects::drawn_from(w, [FENCE_AT[0], y, FENCE_AT[2]], by_fence) {
         map::add_object(w, m, [FENCE_AT[0], y, FENCE_AT[2]], [tilt, 0, 0]);
     }
-    if in_pit {
-        if !flag(w, HUNTING_RIFLE_TAKEN) {
-            let m = st(w).rifle_model;
-            map::add_object(w, m, RIFLE_AT.0, RIFLE_AT.1);
-        }
+    if !flag(w, HUNTING_RIFLE_TAKEN) && objects::drawn_from(w, RIFLE_AT.0, in_pit) {
+        let m = st(w).rifle_model;
+        map::add_object(w, m, RIFLE_AT.0, RIFLE_AT.1);
+    }
+    if in_pit(x, z) {
         if !flag(w, TWINFEELER_GONE) {
             w.map.physics.set_flag_bits(crate::physics::FLAG_OBJECTS);
-            let m = st(w).wall_whole_model;
-            map::add_object(w, m, WALL_AT.0, WALL_AT.1);
         } else {
             w.map.physics.clear_flag_bits(crate::physics::FLAG_OBJECTS as i32);
-            let m = st(w).wall_broken_model;
-            map::add_object(w, m, WALL_AT.0, WALL_AT.1);
         }
     }
+    if objects::drawn_from(w, WALL_AT.0, in_pit) {
+        let m = if !flag(w, TWINFEELER_GONE) { st(w).wall_whole_model } else { st(w).wall_broken_model };
+        map::add_object(w, m, WALL_AT.0, WALL_AT.1);
+    }
     for (row, (taken, model, at, turn)) in COMMON_POSES.into_iter().enumerate() {
-        if by_save_point && !flag(w, taken) {
+        if objects::drawn_from(w, at, by_save_point) && !flag(w, taken) {
             let m = st(w).common_models[model];
             map::add_one_of(w, m, row, at, turn);
         }

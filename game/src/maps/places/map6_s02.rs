@@ -882,11 +882,15 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     let [x, _, z] = w.harry.position;
     if objects::in_chunk(x, 1, -1, 0, 0) && objects::in_chunk(z, 1, -1, 0, 0) {
         triggers = stairs_collision(w);
-        let model = st(w).save_point_model;
-        map::add_object(w, model, SAVE_POINT_AT, [0, SAVE_POINT_TURN, 0]);
     } else {
         clear_flag(w, AT_THE_TOP);
         clear_flag(w, TOP_EVENT_DONE);
+    }
+    // The save point drawn from its chunk, and from the chunks beside too while the ground under it is drawn
+    // (decision FARTHER).
+    if objects::drawn_from(w, SAVE_POINT_AT, objects::in_chunks_at((1, -1, 0, 0), (1, -1, 0, 0))) {
+        let model = st(w).save_point_model;
+        map::add_object(w, model, SAVE_POINT_AT, [0, SAVE_POINT_TURN, 0]);
     }
     if objects::in_chunk(x, 1, 2, -1, 2) && objects::in_chunk(z, 1, -1, 0, 0) {
         let (dx, dz) = (x.wrapping_sub(q12(60.0)), z.wrapping_add(q12(20.0)));

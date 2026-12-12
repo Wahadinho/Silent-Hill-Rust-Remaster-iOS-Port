@@ -31,6 +31,7 @@ use engine::controller_sound::Feed;
 use engine::mixer::{Samples, StepCommands, Streams};
 
 use crate::hold::{self, Block, Hold};
+use crate::rate_match::{self, RateMatch};
 use crate::render::{Renderer, Trash};
 use crate::ring::{Reader, Writer, ring};
 use crate::steps::{Prepare, Step, Timeline};
@@ -50,6 +51,8 @@ const STOPPED: Duration = Duration::from_secs(2);
 const STOPPED_STEPS: u64 = 30;
 /// While no device plays, the Mac's output is asked for again this often. Ours.
 const AGAIN: Duration = Duration::from_secs(1);
+/// A change of the Options' Sound row: Clear's and Original's sound cross in this long (no click). Ours.
+const SWITCH: Duration = Duration::from_millis(10);
 /// The rate the sound is made at when no device can be opened at the start (any rate works; the Mac converts to the
 /// output's own when one plays).
 const NO_DEVICE_RATE: u32 = 48_000;
@@ -88,6 +91,56 @@ struct Counters {
     clock_ns: AtomicU64,
     /// Steps handed over by the caller (the keeper's sign that the game runs).
     sent: AtomicU64,
+    /// Sound: Original's rate match's counts.
+    original: Published,
+}
+
+/// Sound: Original's rate match's counts (`rate_match::Counts`) as the player last published them, for the keeper to
+/// read without the player's lock: the device's thread never waits for that lock, so a keeper taking it while a device
+/// plays would cost that thread a block (a block of silence, Clear's renderer a block behind the game from then on).
+#[derive(Default)]
+struct Published {
+    whole: [AtomicU64; 5],
+    parts: [AtomicU64; 6],
+}
+
+impl Published {
+    fn store(&self, c: &rate_match::Counts) {
+        for (a, v) in self.whole.iter().zip([c.taken, c.gaps, c.let_go, c.overflow, c.excess]) {
+            a.store(v, Ordering::Relaxed);
+        }
+        for (a, v) in self.parts.iter().zip([c.correction, c.most_correction, c.least_correction, c.ahead, c.fewest_ahead, c.most_ahead]) {
+            a.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn load(&self) -> rate_match::Counts {
+        let [taken, gaps, let_go, overflow, excess] = self.whole.each_ref().map(|a| a.load(Ordering::Relaxed));
+        let [correction, most_correction, least_correction, ahead, fewest_ahead, most_ahead] = self.parts.each_ref().map(|a| f64::from_bits(a.load(Ordering::Relaxed)));
+        rate_match::Counts { taken, gaps, let_go, overflow, excess, correction, most_correction, least_correction, ahead, fewest_ahead, most_ahead }
+    }
+}
+
+/// For a report of the sound: what Sound: Original's rate match did on the Mac's own device (only once it was handed
+/// samples).
+fn original_said(c: &rate_match::Counts) -> Option<String> {
+    let ms = 1000.0 / f64::from(rate_match::IN_RATE);
+    (c.taken > 0).then(|| {
+        format!(
+            "[sound] Original: {} samples taken, {} gaps, {} excesses, {} let go, {} over; the rate corrected by {:.1} parts in a million (from {:.1} to {:.1}); kept ahead {:.1} ms (from {:.1} to {:.1})",
+            c.taken,
+            c.gaps,
+            c.excess,
+            c.let_go,
+            c.overflow,
+            c.correction * 1e6,
+            c.least_correction * 1e6,
+            c.most_correction * 1e6,
+            c.ahead * ms,
+            c.fewest_ahead * ms,
+            c.most_ahead * ms
+        )
+    })
 }
 
 /// The sound device playing.
@@ -125,26 +178,34 @@ struct Player {
     silent: bool,
     /// The first block's time on the device's clock.
     first: Option<cpal::StreamInstant>,
+    /// Sound: Original: its samples through the one rate match (`rate_match`); the steps say whether it is on (the last
+    /// one's word), whether it has played since it came on, the share of the output that is its (0 Clear's, 1 its own:
+    /// moving by `switch` an output sample, a change of the Sound row), and its block.
+    live: RateMatch,
+    original_on: bool,
+    original_began: bool,
+    mix: f32,
+    switch: f32,
+    original_out: Vec<f32>,
 }
 
 impl Player {
     /// One block the device asks for (the device's thread): `data`, `channels` samples to a frame.
     fn block(&mut self, data: &mut [f32], channels: u16) {
-        let mut steps = 0u32;
-        while let Some(step) = self.steps_in.pop() {
-            self.renderer.push(step);
-            steps += 1;
-        }
+        let steps = self.take_steps();
         let wide = usize::from(channels.max(1));
         let frames = data.len() / wide;
         if self.stereo.len() < 2 * frames {
             self.stereo.resize(2 * frames, 0.0);
         }
         let start = self.renderer.now();
-        let c = &self.counters;
-        match hold::play(&mut self.hold, &mut self.renderer, self.off_screen.load(Ordering::Relaxed), steps, &mut self.stereo[..2 * frames]) {
+        let block = hold::play(&mut self.hold, &mut self.renderer, self.off_screen.load(Ordering::Relaxed), steps, &mut self.stereo[..2 * frames]);
+        match block {
             Block::Still => {
-                c.held.fetch_add(frames as u64, Ordering::Relaxed);
+                self.counters.held.fetch_add(frames as u64, Ordering::Relaxed);
+                // Original stands still with the game too: the steps that come meanwhile (the screen's last calls as the
+                // game slides away) are taken unheard, all but what is kept ahead let go, as while no device plays.
+                self.live.unheard();
             }
             Block::Play | Block::Fade { .. } => {
                 if let Some(s) = self.renderer.controller()
@@ -154,6 +215,9 @@ impl Player {
                 }
             }
         }
+        self.original(frames, block);
+        let c = &self.counters;
+        c.original.store(&self.live.counts());
         for (out, lr) in data.chunks_exact_mut(wide).zip(self.stereo.chunks_exact(2)) {
             if wide == 1 {
                 out[0] = 0.5 * (lr[0] + lr[1]);
@@ -179,6 +243,78 @@ impl Player {
         c.clock_sample.store(start, Ordering::Relaxed);
     }
 
+    /// The steps that came, to the renderer; Original's samples they bring to the rate match (and their lists back).
+    fn take_steps(&mut self) -> u32 {
+        let mut steps = 0u32;
+        while let Some(mut step) = self.steps_in.pop() {
+            match step.original.take() {
+                Some(pairs) => {
+                    if !self.original_on {
+                        self.original_on = true;
+                        self.original_began = false;
+                        self.live.start();
+                    }
+                    self.live.push(&pairs);
+                    if self.trash_out.push(Trash::Pairs(pairs)).is_err() {
+                        self.counters.freed_there.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                None => self.original_on = false,
+            }
+            self.renderer.push(step);
+            steps += 1;
+        }
+        steps
+    }
+
+    /// With Original, its samples in the block's place (`stereo`): nothing of Clear's renderer in it but the app's own
+    /// sounds (the added menus'), which are not the console's: Clear's own voices come in after Original's samples, at
+    /// their own level, as the hold played them (`block`; Version 1 mixes its menus' sounds in after the game's). At a
+    /// change of the Sound row the two cross in `SWITCH`: to Original once its samples play (Clear's until then, so
+    /// nothing is cut), back to Clear at once; once Clear's alone, the rate match lets go of what it holds.
+    fn original(&mut self, frames: usize, block: Block) {
+        if !self.original_on && self.mix == 0.0 {
+            return;
+        }
+        if self.original_out.len() < 2 * frames {
+            self.original_out.resize(2 * frames, 0.0);
+        }
+        let o = &mut self.original_out[..2 * frames];
+        self.live.render(o);
+        let own = self.renderer.own();
+        match block {
+            Block::Still => {}
+            Block::Play => o.iter_mut().zip(own).for_each(|(o, s)| *o += s),
+            Block::Fade { from, by } => {
+                for (k, (o, s)) in o.chunks_exact_mut(2).zip(own.chunks_exact(2)).enumerate() {
+                    let level = (from + by * k as f32).clamp(0.0, 1.0);
+                    o[0] += s[0] * level;
+                    o[1] += s[1] * level;
+                }
+            }
+        }
+        if self.original_on && self.live.playing() {
+            self.original_began = true;
+        }
+        let to = if self.original_on && self.original_began { 1.0 } else { 0.0 };
+        for (lr, o) in self.stereo[..2 * frames].chunks_exact_mut(2).zip(o.chunks_exact(2)) {
+            if to > self.mix {
+                self.mix = (self.mix + self.switch).min(1.0);
+            } else if to < self.mix {
+                self.mix = (self.mix - self.switch).max(0.0);
+            }
+            if self.mix == 1.0 {
+                lr.copy_from_slice(o);
+            } else if self.mix > 0.0 {
+                lr[0] = lr[0] * (1.0 - self.mix) + o[0] * self.mix;
+                lr[1] = lr[1] * (1.0 - self.mix) + o[1] * self.mix;
+            }
+        }
+        if !self.original_on && self.mix == 0.0 {
+            self.live.stop();
+        }
+    }
+
     /// The block just played plays at `played` on the device's clock.
     fn clock(&mut self, played: cpal::StreamInstant) {
         let first = *self.first.get_or_insert(played);
@@ -196,9 +332,9 @@ impl Player {
     /// them, `ahead` past the last one's frame end; so none waits, and a device that plays again goes on from where
     /// the game is. What the renderer lets go goes back as from the device's thread; the controller is given nothing.
     fn play_unheard(&mut self, ahead: i64) {
-        while let Some(step) = self.steps_in.pop() {
-            self.renderer.push(step);
-        }
+        self.take_steps();
+        self.live.unheard();
+        self.counters.original.store(&self.live.counts());
         let to = self.renderer.known() as i64 + ahead;
         while (self.renderer.now() as i64) < to {
             let n = ((to - self.renderer.now() as i64) as usize).min(self.stereo.len() / 2);
@@ -231,11 +367,34 @@ struct Keeper<S> {
     /// When the Mac's output was last asked for, and the last thing said of it.
     asked: Option<Instant>,
     said: Option<String>,
+    /// For the report of Original (`report`): when the keeper began, when its counts are said next (from then), the
+    /// gaps already said.
+    began: Instant,
+    next: Duration,
+    gaps: u64,
 }
 
 impl<S> Keeper<S> {
     fn new(player: Arc<Mutex<Player>>, counters: Arc<Counters>, now: Instant) -> Keeper<S> {
-        Keeper { player, counters, stream: None, blocks: 0, sent: 0, still: (now, 0), ahead: 0, asked: None, said: None }
+        Keeper { player, counters, stream: None, blocks: 0, sent: 0, still: (now, 0), ahead: 0, asked: None, said: None, began: now, next: Duration::from_secs(30), gaps: 0 }
+    }
+
+    /// What is said at `now` of Sound: Original's rate match on the Mac's device: a gap (the game's steps stopped longer
+    /// than what is kept ahead: a faded silence) when seen, its counts half a minute in and every ten minutes after. From
+    /// the counts the player published, never its lock.
+    fn report(&mut self, now: Instant) -> Vec<String> {
+        let c = self.counters.original.load();
+        let mut said = Vec::new();
+        let since = now.saturating_duration_since(self.began);
+        if c.gaps > self.gaps {
+            self.gaps = c.gaps;
+            said.push(format!("[sound] Original: a gap ({} so far) about the game's step {}, {:.1} s in; {} samples let go so far", c.gaps, self.sent, since.as_secs_f64(), c.let_go));
+        }
+        if since >= self.next {
+            self.next = since + Duration::from_secs(600);
+            said.extend(original_said(&c));
+        }
+        said
     }
 
     /// One look at `now`; `open` opens the Mac's output for the player.
@@ -336,6 +495,12 @@ fn parts(rate: u32, channels: u16, frame: Duration, reserve: Duration, controlle
         rate,
         silent: std::env::var_os("SH_SILENT").is_some_and(|v| v == "1"),
         first: None,
+        live: RateMatch::new(rate),
+        original_on: false,
+        original_began: false,
+        mix: 0.0,
+        switch: (1.0 / (SWITCH.as_secs_f64() * f64::from(rate))) as f32,
+        original_out: vec![0.0f32; 2 * 4096],
     };
     let device = Device {
         rate,
@@ -382,8 +547,17 @@ impl Device {
                 }
                 let _ = answer.send(());
                 let mut open = |p: &Arc<Mutex<Player>>| output(Some(rate)).and_then(|(d, c)| start(&d, &c, p));
+                // For a report of the sound: Original's gaps when seen, its counts half a minute in, every ten minutes
+                // and as the device closes (`Keeper::report`).
                 while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(LOOK) {
-                    keeper.look(Instant::now(), &mut open);
+                    let now = Instant::now();
+                    keeper.look(now, &mut open);
+                    for line in keeper.report(now) {
+                        eprintln!("{line}");
+                    }
+                }
+                if let Some(line) = original_said(&keeper.counters.original.load()) {
+                    eprintln!("{line}");
                 }
             })
             .map_err(|e| format!("the sound's keeper: {e}"))?;
@@ -401,8 +575,10 @@ impl Device {
         self.channels
     }
 
-    /// Hands a step's commands to the device (after `Mixer::end_step`), and lets go of what it handed back.
-    pub fn send(&mut self, step: StepCommands, samples: &Samples, streams: &Streams) {
+    /// Hands a step's commands to the device (after `Mixer::end_step`), and lets go of what it handed back. With the
+    /// Sound row on Original, `original` is the samples Original made in the step (44,100, as made): the device plays
+    /// those (`rate_match`); none, Clear.
+    pub fn send(&mut self, step: StepCommands, samples: &Samples, streams: &Streams, original: Option<Vec<[i16; 2]>>) {
         while self.trash.pop().is_some() {}
         // A hold that has ended (no more held since the last step), said once: the game was away that long, its sound
         // with it.
@@ -413,7 +589,8 @@ impl Device {
             self.held_said = held;
         }
         self.held_seen = held;
-        let step = self.prepare.step(step, samples, streams);
+        let mut step = self.prepare.step(step, samples, streams);
+        step.original = original;
         self.waiting.push_back(step);
         while let Some(step) = self.waiting.pop_front() {
             if let Err(step) = self.steps.push(step) {
@@ -447,6 +624,54 @@ impl Device {
             clock_sample: c.clock_sample.load(Ordering::Relaxed),
             clock_ns,
         }
+    }
+}
+
+/// A stand-in for the device (a check's own: nothing is opened, nothing is heard): the device's thread's work, block
+/// by block when the check asks, on the very parts the device plays (`Player`).
+pub struct StandIn {
+    player: Arc<Mutex<Player>>,
+    channels: u16,
+}
+
+impl StandIn {
+    /// One block, as the device asks for it (`data`: `channels` samples to a frame).
+    pub fn block(&mut self, data: &mut [f32]) {
+        lock(&self.player).block(data, self.channels);
+    }
+
+    /// Original's samples as they reach the rate match, kept from now on (`take_record`).
+    pub fn record_original(&mut self) {
+        lock(&self.player).live.record = Some(Vec::new());
+    }
+
+    pub fn take_record(&mut self) -> Vec<[i16; 2]> {
+        lock(&self.player).live.record.take().unwrap_or_default()
+    }
+
+    /// The rate match's counts, the point it reads and the game's samples it was handed (Original).
+    pub fn original(&self) -> (rate_match::Counts, f64, u64) {
+        let p = lock(&self.player);
+        (p.live.counts(), p.live.point(), p.live.written())
+    }
+
+    /// Clear's renderer: its counts, its next sample.
+    pub fn clear(&self) -> (crate::render::Counts, u64) {
+        let p = lock(&self.player);
+        (p.renderer.counts(), p.renderer.now())
+    }
+
+    /// Original's share of the output now (0 Clear's, 1 Original's).
+    pub fn mix(&self) -> f32 {
+        lock(&self.player).mix
+    }
+}
+
+impl Device {
+    /// The device's parts at `rate` with a stand-in for the device itself (a check's: `StandIn`).
+    pub fn stand_in(rate: u32, frame: Duration, reserve: Duration) -> (Device, StandIn) {
+        let (device, player) = parts(rate, 2, frame, reserve, Arc::new(Feed::default()), Arc::new(AtomicBool::new(false)));
+        (device, StandIn { player, channels: 2 })
     }
 }
 
@@ -553,7 +778,7 @@ mod tests {
                 }
                 let commands = mixer.end_step();
                 heard.steps.push(commands.clone());
-                device.send(commands, mixer.samples(), mixer.streams());
+                device.send(commands, mixer.samples(), mixer.streams(), None);
                 heard.most_waiting = heard.most_waiting.max(device.waiting.len());
                 steps += 1;
             } else if t_block <= t_look {
@@ -634,6 +859,152 @@ mod tests {
         });
     }
 
+    /// Sound: Original's samples as a step makes them (44,100 a second): a tone on the right, nothing on the left; and the
+    /// game's samples made by the end of frame `f`.
+    fn tone_out(n: u64) -> [i16; 2] {
+        [0, (8_000.0 * (std::f64::consts::TAU * 440.0 * n as f64 / 44_100.0).sin()).round() as i16]
+    }
+
+    fn made_by(f: u64) -> u64 {
+        (f as u128 * 16_717_562u128 * 44_100u128).div_ceil(1_000_000_000) as u64
+    }
+
+    fn original_step(f: u64) -> Option<Vec<[i16; 2]>> {
+        Some((made_by(f)..made_by(f + 1)).map(tone_out).collect())
+    }
+
+    /// The finding (S16): the keeper's report of Original (a gap when seen, the counts half a minute in and every ten
+    /// minutes) took the player's lock while a device played, and the device's thread, which never waits for it, gave a
+    /// block of silence when the two met (Clear's renderer a block behind the game from then on). Now the keeper says
+    /// them from the counts the player publishes: with the player's lock held all along (as the device's thread holds it
+    /// through a block), the keeper's look and report still end, and say the gap the device just played.
+    #[test]
+    fn the_keeper_reports_without_the_players_lock() {
+        within(60, || {
+            let (mut device, player) = parts(RATE, 2, GAME_FRAME, Duration::ZERO, Arc::new(Feed::default()), Arc::new(AtomicBool::new(false)));
+            let base = Instant::now();
+            let mut keeper = Keeper::<u32>::new(player.clone(), device.counters.clone(), base);
+            keeper.stream = Some(0);
+            // A second of play with Original, the device in step; then the game's steps stop: a gap.
+            let mixer = Mixer::new(GAME_FRAME);
+            let mut buffer = vec![0.0f32; 2 * BLOCK];
+            let (frame, block) = (GAME_FRAME.as_secs_f64(), BLOCK as f64 / f64::from(RATE));
+            let mut blocks = 0u64;
+            for f in 0..60u64 {
+                device.send(mixer.end_step(), mixer.samples(), mixer.streams(), original_step(f));
+                while (blocks as f64) * block < (f + 1) as f64 * frame {
+                    lock(&player).block(&mut buffer, 2);
+                    blocks += 1;
+                }
+            }
+            for _ in 0..20 {
+                lock(&player).block(&mut buffer, 2);
+            }
+            assert_eq!(lock(&player).live.counts().gaps, 1, "a gap");
+            let held = lock(&player);
+            let (said, heard) = mpsc::channel();
+            let looking = std::thread::spawn(move || {
+                let now = base + Duration::from_secs(31);
+                keeper.look(now, &mut |_| Err("no output".into()));
+                let _ = said.send(keeper.report(now));
+            });
+            let lines = heard.recv_timeout(Duration::from_secs(10)).expect("the keeper waited for the player's lock while a device played");
+            drop(held);
+            looking.join().expect("the keeper");
+            assert!(lines.iter().any(|l| l.contains("a gap (1 so far)")), "{lines:?}");
+            assert!(lines.iter().any(|l| l.contains("samples taken, 1 gaps")), "{lines:?}");
+        });
+    }
+
+    /// The findings (S9, S11): the added menus' own sounds with Sound: Original while the pause holds the game's sound
+    /// at nothing. Before, the device played Original's samples alone and the menu's sound was lost. Now Clear's own
+    /// voices come in after Original's samples at their own level: in each block wholly Original's, the left (the menu's
+    /// note, the app's own) sample for sample as Clear plays it, the right Original's tone.
+    #[test]
+    fn the_menus_own_sounds_play_over_original() {
+        within(120, || {
+            let play = |with_original: bool| -> (Vec<f32>, Vec<f32>) {
+                let mixer = Mixer::new(GAME_FRAME);
+                let note: Vec<i16> = (0..480).map(|n| (8_192.0 * (std::f64::consts::TAU * f64::from(n) / 48.0).sin()).round() as i16).collect();
+                let note = mixer.samples().add(Pcm { samples: note, rate: RATE, loop_start: Some(0) });
+                let (mut device, player) = parts(RATE, 2, GAME_FRAME, Duration::ZERO, Arc::new(Feed::default()), Arc::new(AtomicBool::new(false)));
+                let (frame, block) = (GAME_FRAME.as_secs_f64(), BLOCK as f64 / f64::from(RATE));
+                let (mut steps, mut blocks, mut out, mut mixes) = (0u64, 0u64, Vec::new(), Vec::new());
+                let mut buffer = vec![0.0f32; 2 * BLOCK];
+                while blocks < 300 {
+                    if (steps as f64) * frame <= blocks as f64 * block {
+                        if steps == 0 {
+                            mixer.master_volume(0.0);
+                            let spec = VoiceSpec { sample: note, loop_start: Some(0), rate: 1.0, left: 1.0, right: 0.0, envelope: held_note(), reverb: false };
+                            let voice = mixer.play(spec, When(0));
+                            mixer.own(voice, When(0));
+                        }
+                        let original = if with_original { original_step(steps) } else { None };
+                        device.send(mixer.end_step(), mixer.samples(), mixer.streams(), original);
+                        steps += 1;
+                    } else {
+                        let mut p = lock(&player);
+                        p.block(&mut buffer, 2);
+                        mixes.push(p.mix);
+                        out.extend_from_slice(&buffer);
+                        blocks += 1;
+                    }
+                }
+                (out, mixes)
+            };
+            let (clear, _) = play(false);
+            assert!(clear.iter().step_by(2).any(|&l| l.abs() > 0.1), "the menu's sound in Clear");
+            assert!(clear.iter().skip(1).step_by(2).all(|&r| r == 0.0), "the game's volume at nothing");
+            let (heard, mixes) = play(true);
+            let full: Vec<usize> = (1..mixes.len()).filter(|&b| mixes[b - 1] == 1.0 && mixes[b] == 1.0).collect();
+            assert!(full.len() > 100, "Original played");
+            for b in full {
+                let (h, c) = (&heard[2 * b * BLOCK..2 * (b + 1) * BLOCK], &clear[2 * b * BLOCK..2 * (b + 1) * BLOCK]);
+                assert!(h.iter().step_by(2).eq(c.iter().step_by(2)), "the menu's sound at its own level in Original's block {b}");
+                assert!(h.iter().skip(1).step_by(2).any(|&r| r.abs() > 0.1), "Original's tone in block {b}");
+            }
+        });
+    }
+
+    /// The finding (S28): leaving the game with Sound: Original. The game's steps stop with its window off the screen and
+    /// the sound stands still (the hold); then the screen's clock calls six more times as the game slides away, a step
+    /// each. Before, Original played those steps (a burst of the game's sound after it had faded). Now Original stands
+    /// still with the hold, as Clear does: nothing heard until the game is on the screen again, then Original again.
+    #[test]
+    fn original_stands_still_with_the_game() {
+        within(120, || {
+            let off = Arc::new(AtomicBool::new(false));
+            let (mut device, player) = parts(RATE, 2, GAME_FRAME, Duration::ZERO, Arc::new(Feed::default()), off.clone());
+            let mixer = Mixer::new(GAME_FRAME);
+            let frame = GAME_FRAME.as_secs_f64();
+            // In play for 2 s; away from 2 s (the window off the screen, no step); the six late calls from 2.6 s; on the
+            // screen again at 3.5 s, stepping.
+            let mut times: Vec<f64> = (0..120).map(|f| f as f64 * frame).collect();
+            times.extend((0..6).map(|k| 2.6 + k as f64 * frame));
+            times.extend((0..90).map(|k| 3.5 + k as f64 * frame));
+            let (mut steps, mut blocks, mut heard) = (0usize, 0u64, Vec::new());
+            let mut buffer = vec![0.0f32; 2 * BLOCK];
+            loop {
+                let t = blocks as f64 * BLOCK as f64 / f64::from(RATE);
+                if t >= 5.0 {
+                    break;
+                }
+                off.store((2.0..3.5).contains(&t), Ordering::Relaxed);
+                while steps < times.len() && times[steps] <= t {
+                    device.send(mixer.end_step(), mixer.samples(), mixer.streams(), original_step(steps as u64));
+                    steps += 1;
+                }
+                lock(&player).block(&mut buffer, 2);
+                heard.push((t, buffer.iter().fold(0.0f32, |m, s| m.max(s.abs()))));
+                blocks += 1;
+            }
+            let loudest = |a: f64, b: f64| heard.iter().filter(|(t, _)| (a..b).contains(t)).map(|h| h.1).fold(0.0f32, f32::max);
+            assert!(loudest(1.0, 2.0) > 0.1, "Original in play");
+            assert_eq!(loudest(2.55, 3.5), 0.0, "Original heard as the game slid away");
+            assert!(loudest(4.0, 5.0) > 0.1, "Original with the game again");
+        });
+    }
+
     /// The usual run is untouched: the device's blocks are the renderer's sound, sample for sample, as the offline
     /// render of the same steps gives it (the replay's sound files).
     #[test]
@@ -646,4 +1017,70 @@ mod tests {
             assert!(played == offline[..played.len()], "the device's sound differs from the offline render");
         });
     }
+
+    /// A change of the Sound row in play, on the device's own parts: Clear (a note on the left) before, Original's samples
+    /// (a tone on the right, as a step makes them at 44,100) from step 60, Clear again from 240, Original again from 400.
+    /// Before the first change and once the cross back has ended, every block is Clear's own, sample for sample (a device
+    /// that never saw Original); while Original plays, nothing of Clear is in it (the left silent); no step between two
+    /// output samples larger than the sounds' own (no click); and what Original held is let go at the change back, so
+    /// its second start plays only what came after it.
+    #[test]
+    fn the_sound_row_changes_cleanly() {
+        within(120, || {
+            let tone_out = |n: u64| -> [i16; 2] { [0, (8_000.0 * (std::f64::consts::TAU * 440.0 * n as f64 / 44_100.0).sin()).round() as i16] };
+            let made_by = |f: u64| -> u64 { (f as u128 * 16_717_562u128 * 44_100u128).div_ceil(1_000_000_000) as u64 };
+            let on = |step: u64| (60..240).contains(&step) || step >= 400;
+            let play = |with_original: bool| -> (Vec<f32>, Vec<(usize, f32, f64, u64)>) {
+                let mixer = Mixer::new(GAME_FRAME);
+                let note: Vec<i16> = (0..480).map(|n| (8_192.0 * (std::f64::consts::TAU * f64::from(n) / 48.0).sin()).round() as i16).collect();
+                let note = mixer.samples().add(Pcm { samples: note, rate: RATE, loop_start: Some(0) });
+                let (mut device, player) = parts(RATE, 2, GAME_FRAME, Duration::ZERO, Arc::new(Feed::default()), Arc::new(AtomicBool::new(false)));
+                let (frame, block) = (GAME_FRAME.as_secs_f64(), BLOCK as f64 / f64::from(RATE));
+                let (mut steps, mut blocks, mut out, mut seen) = (0u64, 0u64, Vec::new(), Vec::new());
+                let mut buffer = vec![0.0f32; 2 * BLOCK];
+                while blocks < 1_000 {
+                    if (steps as f64) * frame <= blocks as f64 * block {
+                        if steps == 0 {
+                            let envelope = held_note();
+                            mixer.play(VoiceSpec { sample: note, loop_start: Some(0), rate: 1.0, left: 1.0, right: 0.0, envelope, reverb: false }, When(0));
+                        }
+                        let original = (with_original && on(steps)).then(|| (made_by(steps)..made_by(steps + 1)).map(tone_out).collect());
+                        device.send(mixer.end_step(), mixer.samples(), mixer.streams(), original);
+                        steps += 1;
+                    } else {
+                        let mut p = lock(&player);
+                        let before = p.mix;
+                        p.block(&mut buffer, 2);
+                        // (The share at the block's end, and at its start: a block wholly one side's has both alike.)
+                        seen.push((out.len() / 2, if before == p.mix { p.mix } else { 0.5 }, p.live.point(), p.live.written()));
+                        out.extend_from_slice(&buffer);
+                        blocks += 1;
+                    }
+                }
+                (out, seen)
+            };
+            let (clear, _) = play(false);
+            let (heard, seen) = play(true);
+            // The steps' times: 60 at 1.0 s, 240 at 4.0 s, 400 at 6.7 s.
+            let at = |step: u64| (step as f64 * GAME_FRAME.as_secs_f64() * f64::from(RATE)) as usize;
+            assert_eq!(heard[..2 * at(60)], clear[..2 * at(60)], "Clear's own before the change");
+            let full: Vec<_> = seen.iter().filter(|s| s.1 == 1.0).collect();
+            assert!(!full.is_empty(), "Original played");
+            for &&(from, ..) in &full {
+                let left = &heard[2 * from..2 * (from + BLOCK)];
+                assert!(left.iter().step_by(2).all(|&l| l == 0.0), "nothing of Clear in Original's block at {from}");
+                assert!(left.iter().skip(1).step_by(2).any(|&r| r != 0.0), "Original's tone at {from}");
+            }
+            // Back to Clear: once the cross has ended, Clear's own, sample for sample; what Original held let go.
+            let back = seen.iter().find(|s| s.0 > at(240) && s.1 == 0.0).expect("back on Clear").0;
+            let again = at(400);
+            assert_eq!(heard[2 * back..2 * again], clear[2 * back..2 * again], "Clear's own after the change back");
+            assert!(seen.iter().filter(|s| s.0 >= back && s.0 < again).all(|s| s.2 == s.3 as f64), "nothing held");
+            let largest = |s: &[f32]| s.chunks_exact(2).zip(s.chunks_exact(2).skip(1)).map(|(a, b)| (b[0] - a[0]).abs().max((b[1] - a[1]).abs())).fold(0.0f32, f32::max);
+            // The note: 1,000 Hz at a quarter of full scale (a step of 0.033 at most); the tone 440 Hz at 0.24.
+            assert!(largest(&heard) < 0.04, "no click: {}", largest(&heard));
+            eprintln!("the Sound row: Clear's own before and after, Original's own between, the largest step {:.4} (Clear alone {:.4})", largest(&heard), largest(&clear));
+        });
+    }
+
 }

@@ -654,6 +654,12 @@ pub struct Frame {
     /// The items drawn by Version 1's drawing order alone (`hand_item_in_order`), by their places in `items`, in the
     /// order handed over.
     pub in_order: Vec<usize>,
+    /// The rooms shown only in the picture's sides, beside the game's own screen (`hand_room_beside`), by their ids:
+    /// with Widescreen a piece of the set carried on past its end; where the picture has no sides, not drawn at all.
+    pub beside: Vec<Id>,
+    /// The rooms that mend a hole in the set (`hand_room_mended`), by their ids: drawn as any room, everywhere; ours,
+    /// not the game's, so they cast nothing and are no part of the game's question about a pixel.
+    pub mended: Vec<Id>,
 }
 
 /// Which list of a frame a thing handed over went to (`Frame::handed`).
@@ -720,12 +726,27 @@ impl Frame {
         self.dots_kept_today = &[];
         self.lights_kept_today = &[];
         self.in_order.clear();
+        self.beside.clear();
+        self.mended.clear();
     }
 
     /// A room handed over, after everything handed before it.
     pub fn hand_room(&mut self, room: Room) {
         self.handed.push(Handed::Room);
         self.rooms.push(room);
+    }
+
+    /// A room handed over that is drawn only in the picture's sides, beside the game's own screen (`Frame::beside`):
+    /// the renderer cuts it at the screen's sides, pixel for pixel, so nothing of it reaches the picture's middle.
+    pub fn hand_room_beside(&mut self, room: Room) {
+        self.beside.push(room.id);
+        self.hand_room(room);
+    }
+
+    /// A room handed over that mends a hole in the set (`Frame::mended`): drawn as any room, in every picture.
+    pub fn hand_room_mended(&mut self, room: Room) {
+        self.mended.push(room.id);
+        self.hand_room(room);
     }
 
     /// A model handed over, after everything handed before it.

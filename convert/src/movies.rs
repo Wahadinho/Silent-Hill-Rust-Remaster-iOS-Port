@@ -39,6 +39,7 @@ use std::path::Path;
 
 use engine::named::write_record;
 use game::records::movies::{INTRO, INTRO_AFTER_ENDING, MovieFrame, MoviePicture, MovieRecord, NUMBERED};
+use game::sound::original_set::{MovieSound, SECTOR_SOUND, StreamSectors};
 #[cfg(test)]
 use game::records::movies::{CHERYL_SPOTTED, OPENING};
 
@@ -95,6 +96,12 @@ const PICTURE_SECTOR: [u16; 2] = [0x0160, 0x8001];
 
 /// The subheader's kind bit for sound.
 const SOUND: u8 = 0x04;
+
+/// The subheader's bits the drive needs to hand a sector to the stream: sound, and to be played as it comes.
+const PLAYED: u8 = 0x44;
+
+/// The drive's count of a sector: 75 a second from the disc's very start, two seconds before a file's sector 0.
+const LEAD_IN: u32 = 150;
 
 /// A frame: its size, its data, the place of its first sector in the file and of the sector that completes it.
 struct Frame {
@@ -260,6 +267,33 @@ fn write(d: &Disc, data: &Path, name: &str) -> Result<(), String> {
     let sectors = d.file(&path)?;
     let mut movie = movie(&sectors, last, data, name).map_err(|e| format!("{path}: {e}"))?;
     write_record(data, name, &mut movie).map_err(|e| format!("movies/{name}: {e}"))
+}
+
+/// For the original sound set (version 4): each movie's sound as the disc holds it, under its record's name: its file's
+/// first place (the drive's count), the place of the sector that completes its first frame (the console's player turns
+/// the sound on once that frame is whole), and the sectors of its sound stream (the number and channel of its first sound
+/// sector: the console's decoder follows the first stream it meets) with their places, coding bytes and sound bytes.
+pub(crate) fn original_sounds(d: &Disc) -> Result<Vec<(String, MovieSound)>, String> {
+    let mut out = Vec::new();
+    for entry in movies() {
+        let (file, last, _) = file_of(d, entry.name)?;
+        let row = &d.state.table[file];
+        let path = row.path();
+        let sectors = d.file(&path)?;
+        let first = row.sector + LEAD_IN;
+        let (number, channel) = sound_stream(&sectors).ok_or_else(|| format!("{path}: a movie file without sound"))?;
+        let opened = frames(&sectors, last)?.values().next().map(|f| f.complete).ok_or_else(|| format!("{path}: no first frame"))?;
+        let mut stream = StreamSectors::default();
+        for (i, s) in sectors.chunks_exact(XA_SECTOR).enumerate() {
+            if s[0] == number && s[1] == channel && s[2] & PLAYED == PLAYED {
+                stream.places.push(first + i as u32);
+                stream.codings.push(s[3]);
+                stream.data.extend_from_slice(&s[SUBHEADER..SUBHEADER + SECTOR_SOUND]);
+            }
+        }
+        out.push((entry.name.to_string(), MovieSound { first, heard_from: first + opened as u32, stream }));
+    }
+    Ok(out)
 }
 
 pub fn convert(d: &Disc, data: &Path) -> Result<(), String> {

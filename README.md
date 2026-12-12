@@ -7,20 +7,24 @@ game runs natively, and its 3D is drawn by a new engine written for this app.
 
 ## Download and play
 
-### [Download the app: Silent Hill Rust Remaster 1.4 (.dmg)](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.4/Silent-Hill-Rust-Remaster-1.4.dmg)
+### [Download the app: Silent Hill Rust Remaster 1.5 (.dmg)](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.5/Silent-Hill-Rust-Remaster-1.5.dmg)
 
-You can also go to the [Version 1.4 release page](https://github.com/majbal87/silent-hill-rust-remaster/releases/tag/v1.4), which has the app and the two guides in one place.
+If you only want to play, this download is all you need; you don't need the source code. The app is built by GitHub
+Actions from the source in this repository, and GitHub signs a record of that build, so anyone can check where a
+download came from ([how to check](#sharing-it)).
+
+You can also go to the [Version 1.5 release page](https://github.com/majbal87/silent-hill-rust-remaster/releases/tag/v1.5), which has the app and the two guides in one place.
 
 1. Download the app above, open the download and drag Silent Hill Rust Remaster onto Applications.
 2. Open the app. The first time, the Mac will stop it from opening.
-   [Guide 1: how to install and play](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.4/1-How-to-install-and-play.html) shows what to do.
+   [Guide 1: how to install and play](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.5/1-How-to-install-and-play.html) shows what to do.
 3. Point it at your own copy of the game. You only do this once: it builds everything it needs from that, and then
    you play.
 
 You'll need a Mac with Apple Silicon and macOS 14 or later, plus your own copy of the game: the US release,
 SLUS-00707, version 1.1, as a Redump image (the `.bin` and the `.cue`). The game isn't included in the app.
 
-[Guide 2: what is new in the Remaster](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.4/2-What-is-new-in-the-Remaster.html) goes through every addition, with pictures. Both
+[Guide 2: what is new in the Remaster](https://github.com/majbal87/silent-hill-rust-remaster/releases/download/v1.5/2-What-is-new-in-the-Remaster.html) goes through every addition, with pictures. Both
 guides are web pages, so download them and open them in your browser. From 1.4 on, every version's download stays on
 the [Releases page](https://github.com/majbal87/silent-hill-rust-remaster/releases).
 
@@ -85,11 +89,20 @@ name on it and link back to this page. [COPYRIGHT.md](COPYRIGHT.md) says who mad
 The app I release comes only from the [Releases page](https://github.com/majbal87/silent-hill-rust-remaster/releases)
 here. A build from anywhere else isn't mine.
 
+From 1.5 on, GitHub Actions builds the app from the tagged source, and each release's files carry GitHub's signed
+record of the build that made them. With the GitHub CLI you can check a download, for example:
+
+```sh
+gh attestation verify Silent-Hill-Rust-Remaster-1.5.dmg -R majbal87/silent-hill-rust-remaster
+```
+
 # The source
 
-Everything from here down is for anyone who wants to read the code, build it or change it. The tag `v1.4` is the
-exact source the Version 1.4 app was built from. Since then only the notices at the top of the files and
-`COPYRIGHT.md` were added; no code was changed.
+Everything from here down is for anyone who wants to read the code, build it or change it. The tag `v1.5` is the
+exact source the Version 1.5 app was built from: GitHub Actions built it from that tag
+(`.github/workflows/release.yml`), and the run's log on the Actions page shows every step. The tag `v1.4` is the
+source of Version 1.4; the notices at the top of the files and `COPYRIGHT.md` were added after it, with no code
+changed.
 
 It isn't an emulator. No PlayStation processor, BIOS or program runs in it, and none ships with it. Where the game's
 look and sound depend on how the console's chips behaved (the sound chip's reverb and envelopes, the graphics chip's
@@ -101,11 +114,11 @@ silent-hill-decomp has its own goal: to recover the original program exactly as 
 that console's own libraries and chips. It does exactly that. Making a native app is a different job. Building one on
 top of it meant:
 
-- translating the game's rules into Rust (about 173,000 lines, including their tests and notes), and keeping them
+- translating the game's rules into Rust (about 180,000 lines, including their tests and notes), and keeping them
   faithful on purpose so enemies, puzzles and cutscenes behave the way they do on the console;
-- replacing everything under them with a new engine (about 46,000 lines): drawing on Metal, the sound, the window, the
+- replacing everything under them with a new engine (about 50,000 lines): drawing on Metal, the sound, the window, the
   clock and the controller;
-- a disc reader (about 18,000 lines) that turns the player's own disc into the app's files: models, animations,
+- a disc reader (about 19,000 lines) that turns the player's own disc into the app's files: models, animations,
   pictures, sounds, voices, music and movies;
 - drawing the picture at the screen's own resolution and refresh rate (up to 4K, 60 to 240 a second) while the game
   keeps running at its original 30 steps a second, which is what normally breaks this game;
@@ -127,7 +140,8 @@ were tuned scene by scene, and every addition was checked against the original s
 | `game/` | The game's rules: Harry, the enemies, the rooms' events, the menus and screens. |
 | `engine/core/` | The engine's plain interfaces: what the game asks to be drawn and played, the settings, the saves. |
 | `engine/gpu/` | The renderer: the real 3D scene and the 2D screens on the graphics card (wgpu on Metal), HDR, the flashlight per pixel, the baked grounding. |
-| `engine/sound/` | The sound: the game's voices and music rendered in floating point at any output rate. |
+| `engine/sound/` | The sound, Clear (as the game starts): the game's voices and music rendered in floating point at any output rate. |
+| `engine/sound-exact/` | The sound, Original: the PlayStation's own sound rules, written again natively, in whole numbers at 44,100 a second. |
 | `engine/platform/` | The loop, the window, the screen's clock and the controllers. |
 | `convert/` | The disc reader: reads the player's own disc image once into the app's files. |
 | `app/` | The Mac app: the first open, the window, and `app/inside/`, what the app carries (its start settings, the redrawn paper maps, the flashlight and the radio Harry wears). |
@@ -154,19 +168,28 @@ sh tools/pack-app.sh out              # builds, then makes out/app.noindex/Silen
 cargo build --release -p app          # or only the program: target/release/silent-hill-remaster (about 3 minutes)
 ```
 
+The release image itself is made by `tools/release/build.sh`, the same script GitHub Actions runs.
+
 It's Mac only, because it draws with Metal.
 
 The released app also carries two things that are made from the build. They aren't source, so they're not in this
 tree. One is the drawing programs, compiled ahead of time (`tools/pack-programs/pack.sh`; it needs the full Xcode's
 Metal toolchain and a game the app has already prepared from your disc). The other is the grounding, baked from that
 prepared game. The app works the same without them; its first start and its preparation just take longer. The top of
-`tools/pack-app.sh` says how to supply them.
+`tools/pack-app.sh` says how to supply them. The release build on GitHub can make neither (both need a prepared disc
+and the Mac's graphics card, and a runner has neither), so it takes the two from Version 1.4's released image, byte for
+byte, each file checked against its sha256 (`tools/release/fetch-carried.sh`, `tools/release/carried.sha256`), and
+its log says so. Version 1.5 carries the same two as 1.4.
 
 ## Versions
 
 From 1.4 on, every version gets a Release with its `.dmg`, and a tag on the source it was built from. Versions 1.0 to
 1.3 weren't published here.
 
+- **1.5** (Dec 13, 2026): Widescreen, with the room carried on where a set used to end at the side; things drawn from
+  twice as far, so nothing pops in near you; a Sound row: Clear, as the game starts, or Original, new, the
+  PlayStation's own sound made natively; the Options list laid out like the Graphics page; the paper map zoomed in
+  fills a wide screen; Uninstall in two ways; the app built by GitHub Actions from the tagged source.
 - **1.4** (Dec 5, 2026): at the Twinfeeler's pit the fallen grating no longer flickers with the sand.
 - **1.3** (Dec 5, 2026): the fixes of a complete review of the game; the Brightness screen shows HDR with two real
   pictures side by side; a Square press made while the gun comes down is kept.

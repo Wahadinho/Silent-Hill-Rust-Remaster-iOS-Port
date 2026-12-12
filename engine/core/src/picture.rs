@@ -573,6 +573,8 @@ pub struct Picture {
     /// open it, it's off, original, and this"): engine::looks `GroundWay`, the file's `looks.grounding.way`; Original
     /// when the file has no line for it.
     pub ground_way: GroundWay,
+    /// Widescreen (`Widescreen`): the 3D across the whole picture, the flat screens 4:3; the movies whole or zoomed.
+    pub widescreen: Widescreen,
 }
 
 impl Default for Picture {
@@ -595,9 +597,90 @@ impl Default for Picture {
             steady: Steady::Off,
             steady_corners: true,
             steady_textures: true,
+            widescreen: Widescreen::Off,
         };
         NATIVE_LOOK.set(&mut p);
         p
+    }
+}
+
+/// Widescreen (the Graphics page's Widescreen row; the owner, Dec 10: "not stretching the pictures, but ... the black
+/// bars on the left and the right will be filled with natural picture"; work/widescreen-study): the game's 3D drawn
+/// across the whole picture at the same height of view, so a screen wider than 4:3 shows more of the world at its sides,
+/// never stretched; every flat screen (title, menus, map, inventory, close-ups, movies) stays 4:3 with black beside it.
+/// Off: the 4:3 picture as before. The movies, the game's own films, stay whole with black sides under On; under
+/// Zoom Movies they fill the width, their top and bottom cut (the owner's idea, Dec 11, to compare). The settings
+/// file's `picture.widescreen=off|on|zoom_movies`; Off when the file has no line for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Widescreen {
+    #[default]
+    Off,
+    On,
+    ZoomMovies,
+}
+
+impl Widescreen {
+    pub const ALL: [Widescreen; 3] = [Widescreen::Off, Widescreen::On, Widescreen::ZoomMovies];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Widescreen::Off => "off",
+            Widescreen::On => "on",
+            Widescreen::ZoomMovies => "zoom_movies",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Widescreen> {
+        Widescreen::ALL.into_iter().find(|w| w.name() == name)
+    }
+
+    /// The 3D drawn across the whole picture.
+    pub fn on(self) -> bool {
+        self != Widescreen::Off
+    }
+
+    /// One step on, round.
+    pub fn stepped(self, step: i32) -> Widescreen {
+        let at = Widescreen::ALL.iter().position(|&w| w == self).unwrap_or(0) as i32;
+        Widescreen::ALL[(at + step).rem_euclid(Widescreen::ALL.len() as i32) as usize]
+    }
+}
+
+/// The game's columns a picture `width` x `height` shows across with Widescreen on: the 4:3's 320 times its width
+/// over the 4:3's (at least 320: a window no wider than 4:3 shows the 4:3).
+pub fn wide_columns(width: u32, height: u32) -> f32 {
+    let four_three = (height as f32 * 4.0 / 3.0).min(width as f32);
+    if four_three <= 0.0 {
+        return GAME_COLUMNS as f32;
+    }
+    (GAME_COLUMNS as f32 * width as f32 / four_three).max(GAME_COLUMNS as f32)
+}
+
+/// The game's columns added each side of a picture drawn below native with Widescreen on, on a picture `width` x
+/// `height` whose 4:3 is laid `laid` pixels wide: the picture's own extra columns (`wide_columns`), halved and whole,
+/// as many as still fit beside the 4:3 at its scale.
+pub fn wide_extra(width: u32, height: u32, laid: u32) -> u32 {
+    let wanted = ((wide_columns(width, height) - GAME_COLUMNS as f32) / 2.0).floor().max(0.0) as u32;
+    let fits = if laid == 0 { 0 } else { (width as u64 * GAME_COLUMNS as u64 / laid as u64) as u32 };
+    wanted.min(fits.saturating_sub(GAME_COLUMNS) / 2)
+}
+
+/// The game's columns a picture `width` x `height` (the window's own, beside any side bars) shows across for the
+/// game's screen `screen` (its own pixels) with the settings `picture`: the game's 320, or with Widescreen on as
+/// gpu::picture `placed` lays it: at native the picture's whole width over the 4:3 it fits (`wide_columns`, on the
+/// 4:3's whole pixels); drawn below native the whole columns added each side (`wide_extra`, by the width the Screen
+/// Scale lays the 4:3 at for that screen).
+pub fn shown_columns(picture: &Picture, width: u32, height: u32, screen: [u32; 2]) -> f32 {
+    if !picture.widescreen.on() || width == 0 || height == 0 {
+        return GAME_COLUMNS as f32;
+    }
+    let (w, h) = (u64::from(width), u64::from(height));
+    let down = h.min(w * 3 / 4);
+    let across = (down * 4 / 3).min(w).max(1);
+    let area = [((w - across) / 2) as u32, ((h - down) / 2) as u32, across as u32, down as u32];
+    match picture.placing(width, height, area, screen).laid {
+        Some(laid) => (GAME_COLUMNS + 2 * wide_extra(width, height, laid[2])) as f32,
+        None => (GAME_COLUMNS as f32 * width as f32 / across as f32).max(GAME_COLUMNS as f32),
     }
 }
 
@@ -642,6 +725,7 @@ impl Picture {
             steady: Steady::Off,
             steady_corners: true,
             steady_textures: true,
+            widescreen: Widescreen::Off,
         };
 
     /// What the console did to the 3D that is left on it now (Version 1's Steady 3D), for a picture drawn at the game's
@@ -818,6 +902,12 @@ impl Picture {
                 Err(wants) => eprintln!("[settings] looks.grounding.way={text}: {wants}: {} kept", p.ground_way.name()),
             }
         }
+        if let Some(text) = settings.get("picture.widescreen") {
+            match Widescreen::from_name(text) {
+                Some(w) => p.widescreen = w,
+                None => eprintln!("[settings] picture.widescreen={text}: off, on or zoom_movies: off kept"),
+            }
+        }
         p
     }
 
@@ -851,6 +941,7 @@ impl Picture {
             ("pictures.smooth".into(), if self.smooth_2d { "on" } else { "off" }.into()),
             ("looks.grounding".into(), if self.grounding { "on" } else { "off" }.into()),
             ("looks.grounding.way".into(), self.ground_way.name().into()),
+            ("picture.widescreen".into(), self.widescreen.name().into()),
         ]
     }
 

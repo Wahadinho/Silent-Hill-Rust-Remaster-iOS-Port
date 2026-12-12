@@ -600,20 +600,26 @@ pub fn update_world_objects(w: &mut World, _s: &mut Services<'_>) {
     if in_x(1, -1, 0, 0) && in_z(1, 7, -1, 7) && !flag(w, GROUND_OPENED) {
         triggers |= FLAG_OBJECTS;
     }
-    if in_z(0, 0, -1, 1) && (in_x(1, -4, -1, -4) || in_x(1, -5, -1, -5)) {
+    // The window and the door drawn from their chunks, and from the chunks beside too while the ground under them is
+    // drawn (decision FARTHER); the door's triggers only in its own.
+    let by_window = |x, z| objects::in_chunk(z, 0, 0, -1, 1) && (objects::in_chunk(x, 1, -4, -1, -4) || objects::in_chunk(x, 1, -5, -1, -5));
+    let by_door = |x, z| objects::in_chunk(x, 1, -5, -1, -5) && (objects::in_chunk(z, 1, 4, -1, 4) || objects::in_chunk(z, 1, 3, -1, 3));
+    if objects::drawn_from(w, WINDOW.1, by_window) {
         let model = st(w).window_model;
         map::add_object(w, model, WINDOW.1, [0, 0, 0]);
     }
-    if in_x(1, -5, -1, -5) && (in_z(1, 4, -1, 4) || in_z(1, 3, -1, 3)) {
-        if flag(w, DOOR_OPEN) {
+    if flag(w, DOOR_OPEN) {
+        if objects::drawn_from(w, DOOR_OPEN_1.1, by_door) {
             let [first, second] = st(w).door_open_models;
             map::add_object(w, first, DOOR_OPEN_1.1, [0, 0, 0]);
             map::add_object(w, second, DOOR_OPEN_2.1, [0, 0, 0]);
-            triggers |= FLAG_OBJECTS;
-        } else {
-            let model = st(w).door_shut_model;
-            map::add_object(w, model, DOOR_SHUT.1, [0, 0, 0]);
         }
+        if by_door(x, z) {
+            triggers |= FLAG_OBJECTS;
+        }
+    } else if objects::drawn_from(w, DOOR_SHUT.1, by_door) {
+        let model = st(w).door_shut_model;
+        map::add_object(w, model, DOOR_SHUT.1, [0, 0, 0]);
     }
     w.map.physics.clear_flag_bits(0xFFFF);
     w.map.physics.set_flag_bits(triggers);

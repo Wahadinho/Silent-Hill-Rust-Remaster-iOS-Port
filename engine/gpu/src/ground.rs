@@ -1167,6 +1167,31 @@ impl Ground {
         }
     }
 
+    /// TEST ONLY (the headless run's `--small-between`; the window and every other run never call it): waits, up to
+    /// `deadline`, until everything asked of the threads (the rooms' files, the still placements) has come in, so the
+    /// picture that lays it never depends on how fast the threads were against the pictures' pace (small pictures go
+    /// faster than the threads). Nothing is laid here: `load` lays it at its own rate, as ever. True when all is in.
+    pub fn wait_in(&mut self, deadline: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + deadline;
+        loop {
+            while let Ok((asked, name, room)) = self.arrived.1.try_recv() {
+                self.came.insert(asked, Came::Room(name, room));
+            }
+            if let Some((_, done)) = &self.still.worker {
+                while let Ok(done) = done.try_recv() {
+                    self.came.insert(done.asked, Came::Still(done));
+                }
+            }
+            if self.next_lay + self.came.len() as u64 >= self.next_ask {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+
     /// What came in off the drawing's thread laid in the order it was asked for, never as the threads hand it in (where
     /// a chart lies in the atlas changes how its places round: the picture is the same on every run whatever the
     /// threads' timing): at most `rooms` rooms and `stills` still placements, none past the first not in yet.

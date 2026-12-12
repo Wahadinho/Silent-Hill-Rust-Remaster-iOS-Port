@@ -27,6 +27,7 @@ use std::path::Path;
 
 use engine::named::write_record;
 use game::records::streams::{StreamRecord, VOICE_LINES, VoiceLine, VoiceLines};
+use game::sound::original_set::{LinePlaces, SECTOR_SOUND, StreamSectors};
 
 use crate::Disc;
 use crate::disc::{MAIN_PROGRAM, XA_SECTOR, program_file};
@@ -218,6 +219,45 @@ fn line_stream(path: &str, sectors: &[u8], line: Line) -> Result<(StreamRecord, 
     Ok((stream, entry))
 }
 
+/// The drive's count of a sector: 75 a second from the disc's very start, two seconds before a file's sector 0.
+const LEAD_IN: u32 = 150;
+
+/// The subheader's bits the drive needs to hand a sector to the stream: sound, and to be played as it comes.
+const PLAYED: u8 = 0x44;
+
+/// For the original sound set: each voice line's first place on the disc (as the drive counts them), by number, and
+/// every stream the lines play as the disc holds it (`StreamSectors`), under its record's name: the sectors of its
+/// number and channel that the drive plays, with their places, coding bytes and sound bytes.
+pub(crate) fn original_streams(d: &Disc) -> Result<(LinePlaces, Vec<(String, StreamSectors)>), String> {
+    let files = stream_files(d)?;
+    let plan = plan(d)?;
+    let mut places = LinePlaces { places: vec![0; plan.len()] };
+    let mut wanted: BTreeMap<String, BTreeMap<(u8, u8), ()>> = BTreeMap::new();
+    for (n, (line, path)) in plan.iter().enumerate() {
+        let Some(path) = path else { continue };
+        let first = files.get(line.file as usize).cloned().flatten().map(|(_, s)| s).ok_or_else(|| format!("voice line {n}: no stream file"))?;
+        places.places[n] = first + LEAD_IN + line.sector;
+        wanted.entry(path.clone()).or_default().insert((line.number, line.channel), ());
+    }
+    let mut streams = Vec::new();
+    for (path, which) in wanted {
+        let first = files.iter().flatten().find(|(p, _)| *p == path).map(|(_, s)| *s).ok_or_else(|| format!("{path}: no first sector"))?;
+        let sectors = d.file(&path)?;
+        for (number, channel) in which.into_keys() {
+            let mut s = StreamSectors::default();
+            for (i, sector) in sectors.chunks_exact(XA_SECTOR).enumerate() {
+                if sector[0] == number && sector[1] == channel && sector[2] & PLAYED == PLAYED {
+                    s.places.push(first + LEAD_IN + i as u32);
+                    s.codings.push(sector[3]);
+                    s.data.extend_from_slice(&sector[SUBHEADER..SUBHEADER + SECTOR_SOUND]);
+                }
+            }
+            streams.push((record_name(&path, number, channel), s));
+        }
+    }
+    Ok((places, streams))
+}
+
 pub(crate) fn convert(d: &Disc, data: &Path) -> Result<(), String> {
     let plan = plan(d)?;
     let mut table = VoiceLines { lines: vec![VoiceLine::default(); plan.len()] };
@@ -288,6 +328,33 @@ mod tests {
         assert!(decode(&worked_sector(0x10), 3, 2).is_err());
     }
 
+    /// The original set's streams: every line's place is a sector of its own stream; each stream's sectors are the ones
+    /// the records decode (none of the game's sound sectors is held back from the drive), on consecutive places of its
+    /// file; the alley's line 30 starts on its stream's first sector.
+    #[test]
+    fn original_streams_and_places() {
+        let d = test_disc();
+        let (places, streams) = original_streams(d).unwrap();
+        let plan = plan(d).unwrap();
+        let by_name: BTreeMap<&str, &StreamSectors> = streams.iter().map(|(n, s)| (n.as_str(), s)).collect();
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for (n, (line, path)) in plan.iter().enumerate() {
+            let Some(p) = path else {
+                assert_eq!(places.places[n], 0);
+                continue;
+            };
+            let s = by_name[record_name(p, line.number, line.channel).as_str()];
+            assert!(s.places.binary_search(&places.places[n]).is_ok(), "voice line {n}'s place is its stream's");
+            let sectors = files.entry(p.clone()).or_insert_with(|| d.file(p).unwrap());
+            let count = sectors.chunks_exact(XA_SECTOR).filter(|x| is_sound_of(x, line.number, line.channel)).count();
+            assert_eq!(s.places.len(), count, "voice line {n}: the drive plays every sound sector the records decode");
+            assert_eq!((s.codings.len(), s.data.len()), (count, count * SECTOR_SOUND));
+        }
+        let alley = by_name["XA-05_02152-4-1"];
+        assert_eq!(places.places[30], alley.places[0]);
+        assert!(alley.places.windows(2).all(|w| w[0] < w[1]));
+    }
+
     /// Every voice line the game has names a stream file, and its own sector is sound of its stream; the alley's
     /// voice line (map message 27's, line 30) converts: stereo at 37,800, from the stream's first frame, the sectors of
     /// its stream and channel in that file decoded, sound and not noise.
@@ -334,5 +401,51 @@ mod tests {
         write_record(&data, &entry.stream, &mut copy).unwrap();
         assert_eq!(game::records::streams::Streams::stream(&data, &entry.stream).unwrap(), stream);
         let _ = std::fs::remove_dir_all(&data);
+    }
+    /// Finding S8 of Dec 12, measured from the disc: does any voice line's reading run past its stream file's last
+    /// sector (Version 1's drive would read on into the next file)? Each line's reading, at most: from its first place,
+    /// its clock's length and 32 frames and one (60 a second, 2.5 places a frame), then the stop's passes (six fades
+    /// from 127 by 24, the mute, the stop: 8, each counted as two frames), and 5 places for the reading's start. Where a
+    /// line runs past, the sectors after its file that its number and channel would let through are counted.
+    #[test]
+    #[ignore = "the player's disc (SH_DISC)"]
+    fn no_line_reads_past_its_file() {
+        use std::io::{Read, Seek, SeekFrom};
+        let d = test_disc();
+        let plan = plan(d).unwrap();
+        let files = stream_files(d).unwrap();
+        let mut bin = std::fs::File::open(std::path::PathBuf::from(std::env::var_os("SH_DISC").expect("SH_DISC")).with_extension("bin")).unwrap();
+        let mut ends: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+        let (mut past, mut closest) = (Vec::new(), (i64::MIN, 0usize));
+        for (n, (line, path)) in plan.iter().enumerate() {
+            let Some(path) = path else { continue };
+            let (first, end) = *ends.entry(path.clone()).or_insert_with(|| {
+                let first = files.get(line.file as usize).cloned().flatten().unwrap().1 + LEAD_IN;
+                (first, first + (d.file(path).unwrap().len() / XA_SECTOR) as u32 - 1)
+            });
+            let place = first + line.sector;
+            let reach = place as i64 + 5 + ((line.length as i64 + 33) * 5 + 1) / 2 + 8 * 2 * 5 / 2;
+            let over = reach - end as i64;
+            if over > closest.0 {
+                closest = (over, n);
+            }
+            if over > 0 {
+                let mut raw = vec![0u8; 2352];
+                let mut heard = 0;
+                for p in end + 1..=reach as u32 {
+                    bin.seek(SeekFrom::Start(u64::from(p - 150) * 2352)).unwrap();
+                    bin.read_exact(&mut raw).unwrap();
+                    if raw[16] == line.number && raw[17] == line.channel && raw[18] & PLAYED == PLAYED {
+                        heard += 1;
+                    }
+                }
+                past.push((n, path.clone(), over, heard));
+            }
+        }
+        eprintln!("{} stream files; the line nearest its file's end: line {} ({} places past at most)", ends.len(), closest.1, closest.0);
+        for (n, path, over, heard) in &past {
+            eprintln!("line {n} of {path}: its reading at most {over} places past the file's end; {heard} sectors there of its number and channel");
+        }
+        assert!(past.iter().all(|p| p.3 == 0), "a line would hear sectors past its file's end");
     }
 }

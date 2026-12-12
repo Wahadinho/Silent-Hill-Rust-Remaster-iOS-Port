@@ -178,6 +178,12 @@ pub struct Painting {
     corners: u32,
     /// The output's size in pixels.
     output: [u32; 2],
+    /// Widescreen (engine::picture `Widescreen`): the left and right of the 3D's area in the output's pixels where it is
+    /// wider than the game's screen (none: as wide). A plain cover of the game's whole screen reaches them (`widened`).
+    pub reach: Option<[f32; 2]>,
+    /// The pixels the pictures painted cover (left, top, right, bottom; none: no picture): with Widescreen, a picture
+    /// laid past the game's screen (the zoomed movies) is shown there (renderer `screen_alone`).
+    pub pictures_cover: Option<[f32; 4]>,
 }
 
 /// The canvas's place on the output.
@@ -222,6 +228,8 @@ impl Painting {
         self.text = false;
         self.grey = None;
         self.corners = 0;
+        self.reach = None;
+        self.pictures_cover = None;
     }
 
     /// The canvas painted after what is painted already (as `of`) into the game's screen `area` of a `width` x `height`
@@ -245,12 +253,14 @@ impl Painting {
             scale: [area.width / screen.width as f32, area.height / screen.height as f32],
             output: [width as f32, height as f32],
         };
+        // (Widescreen: the 3D's area's edges in the canvas's units, a whole unit out.)
+        let reach = painting.reach.map(|[left, right]| [((left - area.x) / map.scale[0]).floor() as i32, ((right - area.x) / map.scale[0]).ceil() as i32]);
         for (draw, light) in canvas.painting_order_with_kinds() {
             if let Some(v) = view.filter(|v| draw.layer < v.layer) {
                 painting.view(v);
                 view = None;
             }
-            let shape = draw.shape;
+            let shape = reach.map_or(draw.shape, |r| widened(draw.shape, screen.width as i32, r));
             let (source, corners) = match shape {
                 Shape::Picture { tex, src, dst, .. } => {
                     let Some(detail) = detail_of(tex) else { continue };
@@ -296,6 +306,11 @@ impl Painting {
                 }
             }
             painting.text |= text != 0;
+            if matches!(shape, Shape::Picture { .. }) {
+                let [x, y, w, h] = covered(&corners, painting.output).map(|v| v as f32);
+                let c = painting.pictures_cover.get_or_insert([x, y, x + w, y + h]);
+                *c = [c[0].min(x), c[1].min(y), c[2].max(x + w), c[3].max(y + h)];
+            }
             let mut push = |blend, source, which| painting.push(blend, source, which | flags, one, &corners);
             match (draw.blend, is_picture) {
                 (Blend::Opaque, _) => push(Blend::Opaque, source, ALL),
@@ -468,6 +483,42 @@ fn shape_corners(map: &Mapping, corners: Corners, colours: [[f32; 4]; 4]) -> Few
             Few { corners, n: 3 }
         }
         Corners::Four(c) => quad(map, c.map(point), colours),
+    }
+}
+
+/// Widescreen's one rule for the 2D: a plain shape (one colour or shaded, no picture) that covers the game's whole
+/// screen across (from its left edge or before to its right edge or past) covers the 3D's whole area: its corners at or
+/// left of the screen's left edge reach `reach`'s left at least, those at or past its right edge `reach`'s right (the
+/// fades, the Brightness Level's grey, the black bars of the game's scenes: a cover of the picture, which is now wider).
+/// Every other draw, and every picture and text, stays on the game's screen.
+fn widened(shape: Shape, width: i32, reach: [i32; 2]) -> Shape {
+    let out = |x: i32| if x <= 0 { x.min(reach[0]) } else if x >= width { x.max(reach[1]) } else { x };
+    let spans = |xs: &[i32]| xs.iter().any(|&x| x <= 0) && xs.iter().any(|&x| x >= width);
+    match shape {
+        Shape::Fill { rect, rgb } if spans(&[rect.x, rect.x + rect.width]) => {
+            let (x0, x1) = (out(rect.x), out(rect.x + rect.width));
+            Shape::Fill { rect: Rect { x: x0, width: x1 - x0, ..rect }, rgb }
+        }
+        Shape::Flat { corners, rgb } if spans(&xs_of(corners)) => Shape::Flat { corners: corners_out(corners, out), rgb },
+        Shape::Shaded { corners, rgb } if spans(&xs_of(corners)) => Shape::Shaded { corners: corners_out(corners, out), rgb },
+        other => other,
+    }
+}
+
+/// The corners' x places (a triangle's three).
+fn xs_of(corners: Corners) -> Vec<i32> {
+    match corners {
+        Corners::Three(c) => c.iter().map(|p| p.x).collect(),
+        Corners::Four(c) => c.iter().map(|p| p.x).collect(),
+    }
+}
+
+/// The corners with their x places moved by `out`.
+fn corners_out(corners: Corners, out: impl Fn(i32) -> i32) -> Corners {
+    let moved = |p: Point| Point { x: out(p.x), ..p };
+    match corners {
+        Corners::Three(c) => Corners::Three(c.map(moved)),
+        Corners::Four(c) => Corners::Four(c.map(moved)),
     }
 }
 

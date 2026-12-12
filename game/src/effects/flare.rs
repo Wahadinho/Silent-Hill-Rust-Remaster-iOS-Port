@@ -184,6 +184,8 @@ pub fn place(w: &mut World) {
     if !w.environment.flare_off {
         let (point, turn, tilt) = aim_cone(w);
         let (distance, screen, tick, intensity) = (w.view.distance, w.view.screen, w.clock.ticks, w.light.lens_flare);
+        // (The question asked over the picture's own columns: with Widescreen its sides too; drawing alone.)
+        let columns = w.drawn_columns().max(screen.width as i32);
         let f = &mut w.effects.flare;
         (f.point, f.turn, f.tilt) = (point, turn, tilt);
         if distance >> 1 >= point[2] {
@@ -193,7 +195,7 @@ pub fn place(w: &mut World) {
         f.target = target_strength(intensity, point[2], tilt) as i16;
         // The question: only with the point on the screen, in front, the cone turned toward the camera.
         let [x, y, z] = point;
-        let (sw, sh) = (screen.width as i32, screen.height as i32);
+        let (sw, sh) = (columns, screen.height as i32);
         let seen = x >= (-sw >> 1) && (sw >> 1) >= x && y >= (-sh >> 1) && (sh >> 1) >= y && z >= 0 && tilt as i16 as i32 > SEEN_TILT;
         f.asks = seen.then_some(tick);
     }

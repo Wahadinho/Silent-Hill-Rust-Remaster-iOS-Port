@@ -538,7 +538,12 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "engine",
+ "engine-sound-exact",
 ]
+
+[[package]]
+name = "engine-sound-exact"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"
@@ -644,6 +649,7 @@ name = "game"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "engine-sound-exact",
  "zstd",
 ]
 

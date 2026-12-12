@@ -47,6 +47,12 @@ pub const LIGHT_PICTURE: u8 = 1 << 0;
 /// The game's own screen test: how deep, how far along x and y from the screen's centre.
 const FAR_EIGHTHS: i32 = 2048;
 const OFF_X: u32 = 200;
+
+/// How far along x a glint is drawn: the game's 200 (its 160 and 40 more), with Widescreen the picture's own half width
+/// and the same 40 (drawing alone: `World::drawn_columns`).
+pub(crate) fn off_x(w: &World) -> u32 {
+    OFF_X + (w.drawn_columns() as u32).saturating_sub(320) / 2
+}
 const OFF_Y: u32 = 160;
 /// A glow's colour: a quarter brightness.
 const GLOW: u8 = 0x40;
@@ -108,14 +114,19 @@ pub fn step(w: &mut World, f: &Frame, i: usize) {
         light_picture(w);
     }
     let spread = l.spread as i32;
+    // (Widescreen: a glow past the game's own screen edge but inside the wider picture is drawn too. From there on the
+    // glows take numbers of the drawing's own, a copy never written back: the game's random numbers are taken exactly
+    // as its own screen test has them taken, whatever the picture's shape.)
+    let mut own: Option<crate::maths::Random> = None;
     for glow in 0..4 {
         let (mut x, mut y, mut z) = (l.x, l.y as i32, l.z);
         let v = if glow != 0 {
-            let scatter = |w: &mut World| rem(w.random.next_15_bits(), spread).wrapping_sub(spread >> 1);
-            x = x.wrapping_add(scatter(w));
-            y = y.wrapping_add(scatter(w));
-            z = z.wrapping_add(scatter(w));
-            ((w.random.next_15_bits() as u32 % 2 == 0) as u8) << 6
+            let random = own.as_mut().unwrap_or(&mut w.random);
+            let mut scatter = || rem(random.next_15_bits(), spread).wrapping_sub(spread >> 1);
+            x = x.wrapping_add(scatter());
+            y = y.wrapping_add(scatter());
+            z = z.wrapping_add(scatter());
+            ((random.next_15_bits() as u32 % 2 == 0) as u8) << 6
         } else {
             0
         };
@@ -124,8 +135,11 @@ pub fn step(w: &mut World, f: &Frame, i: usize) {
         let view = f.view.apply(offset);
         let depth = held_depth(view[2]);
         let seen = w.view.see_view(view);
-        if depth <= 0 || (depth >> 3) >= FAR_EIGHTHS || seen.x.unsigned_abs() > OFF_X || seen.y.unsigned_abs() > OFF_Y {
+        if depth <= 0 || (depth >> 3) >= FAR_EIGHTHS || seen.x.unsigned_abs() > off_x(w) || seen.y.unsigned_abs() > OFF_Y {
             return;
+        }
+        if seen.x.unsigned_abs() > OFF_X && own.is_none() {
+            own = Some(w.random.clone());
         }
         // Its half size on the screen, as the game divides it (the same size seen at its depth in the 3D scene).
         let _ = div((l.size as i32).wrapping_mul(f.distance), depth) >> 4;

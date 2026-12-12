@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The GRAPHICS & MUSIC page (the owner's word, Nov 15, 10:45 pm and the menus' that night): Version 1's page (its addons
-//! settings_page.rs), opened from the last row of the game's Options and from the pause menu, with first LOOK (Original
+//! settings_page.rs), opened from its row under Brightness in the game's Options and from the pause menu, with first LOOK (Original
 //! or Native, Custom once a row it sets is changed: the owner's look, Nov 21, in the place and by the rule of Version
 //! 1's Picture row), the rows of the picture's size: SCREEN SCALE, SIZE and RESOLUTION, the picture's look: COLOR LOOK (Full Color, Jitter:
 //! the owner's jitter, tuned in SH Studio, or Original Dither: the original's own colours and dither, Version 1's
@@ -58,7 +58,7 @@
 use engine::Services;
 use engine::controller::Buttons;
 use engine::looks::{GroundWay, LightWay};
-use engine::picture::{ColorLook, Effects, GAME_LINES, Look, Picture, Resolution, Steady};
+use engine::picture::{ColorLook, Effects, GAME_LINES, Look, Picture, Resolution, Steady, Widescreen};
 use engine::window::{FrameRate, Readout, Side};
 
 use engine::draw2d::Point;
@@ -93,12 +93,13 @@ fn grounding_value(p: &Picture) -> &'static str {
 /// Per-pixel, the game's own light worked at every pixel, engine::looks; the picture's `lighting`; since Nov 21 its two
 /// ways, Soft edges and Real lamp, the picture's `light_way`: "It's off, soft edges, and real lamp"); Grounding (the
 /// owner, Nov 22: "then we can install it as a switch on and off inside the game"; the picture's `grounding`).
-pub(super) const ROWS: [&[u8]; 17] = [
+pub(super) const ROWS: [&[u8]; 18] = [
     b"Look",
     b"Frame_Rate",
     b"Screen_Scale",
     b"Size",
     b"Resolution",
+    b"Widescreen",
     b"Color_Look",
     b"Smooth",
     b"Effects",
@@ -118,23 +119,27 @@ const FRAME_RATE_ROW: i32 = 1;
 const SCALE_ROW: i32 = 2;
 const SIZE_ROW: i32 = 3;
 const RESOLUTION_ROW: i32 = 4;
-const LOOK_ROW: i32 = 5;
-const SMOOTH_ROW: i32 = 6;
-const EFFECTS_ROW: i32 = 7;
-const STEADY_ROW: i32 = 8;
-const CORNERS_ROW: i32 = 9;
-const TEXTURES_ROW: i32 = 10;
-const DISPLAY_ROW: i32 = 11;
-const CLEAR_MAPS_ROW: i32 = 12;
-const LIGHTING_ROW: i32 = 13;
-const GROUNDING_ROW: i32 = 14;
+/// Widescreen (the owner, Dec 10 and 11; engine::picture `Widescreen`): Off, On (the movies whole) or Zoom Movies.
+/// Its place is his (Dec 11: "after resolution ... before frame rate, something like this"; said back and kept: directly
+/// under Resolution, above Color Look).
+const WIDESCREEN_ROW: i32 = 5;
+const LOOK_ROW: i32 = 6;
+const SMOOTH_ROW: i32 = 7;
+const EFFECTS_ROW: i32 = 8;
+const STEADY_ROW: i32 = 9;
+const CORNERS_ROW: i32 = 10;
+const TEXTURES_ROW: i32 = 11;
+const DISPLAY_ROW: i32 = 12;
+const CLEAR_MAPS_ROW: i32 = 13;
+const LIGHTING_ROW: i32 = 14;
+const GROUNDING_ROW: i32 = 15;
 /// The window's performance readout (the owner, Dec 2: "an option inside the graphic menu ... about enabling those
 /// frame gauges ... simple, just a frame rate. Other thing is just CPU, RAM or something"; `engine::window::Readout`).
-const READOUT_ROW: i32 = 15;
+const READOUT_ROW: i32 = 16;
 /// The side of the picture the readout stands on (the owner, Dec 2: "an option in the game. Do you want it left or
 /// right?"), set in under Performance, grey and still while that is Off (`engine::window::Side`).
-const SIDE_ROW: i32 = 16;
-pub(super) const HEADING: &[u8] = b"GRAPHICS_&_MUSIC";
+const SIDE_ROW: i32 = 17;
+pub(super) const HEADING: &[u8] = b"GRAPHICS";
 
 /// The page's places, the game's Extra Options' (options.rs `draw_entries`, `draw_extra_entries`): the heading's line,
 /// the first row's and the rows' step; and the rows shown at once, Extra Options' eight (its last row at y 176, its
@@ -142,7 +147,9 @@ pub(super) const HEADING: &[u8] = b"GRAPHICS_&_MUSIC";
 const HEADING_Y: i32 = 20;
 const FIRST_Y: i32 = 64;
 const STEP: i32 = 16;
-pub(super) const SHOWN: i32 = if (ROWS.len() as i32) < 8 { ROWS.len() as i32 } else { 8 };
+/// The rows a moving list shows at once: this page's and the Options' main list's (options.rs `MAIN_SHOWN`).
+pub(super) const LIST_SHOWN: i32 = 8;
+pub(super) const SHOWN: i32 = if (ROWS.len() as i32) < LIST_SHOWN { ROWS.len() as i32 } else { LIST_SHOWN };
 /// The help line's top; with Show the game's hint line under the page (from play) everything above the hint line this
 /// much higher (Version 1's `HINT_LIFT`).
 const HELP_Y: i32 = 207;
@@ -153,8 +160,8 @@ pub(super) const HINT_LIFT: i32 = 16;
 const MORE_X: i32 = 160;
 /// The screen's centre: the game's arrows are placed from it.
 const CENTRE: (i32, i32) = (160, 112);
-const MORE_ABOVE: i32 = 18;
-const MORE_BELOW: i32 = 20;
+pub(super) const MORE_ABOVE: i32 = 18;
+pub(super) const MORE_BELOW: i32 = 20;
 
 /// The page's places now: the heading's line, the first row's and the rows' step, and the help line's top; with the
 /// hint line from play (a game to show) all 16 higher, as from the title without it.
@@ -163,12 +170,35 @@ pub(super) fn places(w: &World) -> ((i32, i32, i32), i32) {
     ((HEADING_Y - lift, FIRST_Y - lift, STEP), HELP_Y - lift)
 }
 
-/// The first row shown: the list moved the least that keeps the chosen row among the `SHOWN` (the Controller Config
-/// list's rule), from where it stood (`graphics_first`, kept as the chosen row moves: `control`).
+/// The first row shown: the list moved the least that keeps the chosen row in view (`first_in_view`), from where it
+/// stood (`graphics_first`, kept as the chosen row moves: `control`).
 pub(super) fn first_shown(w: &World) -> i32 {
     let o = &w.options_screen;
-    let last = ROWS.len() as i32 - SHOWN;
-    o.graphics_first.min(o.graphics_chosen).max(o.graphics_chosen + 1 - SHOWN).clamp(0, last)
+    first_in_view(o.graphics_first, o.graphics_chosen, ROWS.len() as i32)
+}
+
+/// A moving list's first row shown (this page's and the Options' main list's): of `count` rows, `LIST_SHOWN` at once
+/// (or all), moved from where it stood (`first`) the least that keeps the chosen row among them (the Controller Config
+/// list's rule).
+pub(super) fn first_in_view(first: i32, chosen: i32, count: i32) -> i32 {
+    let shown = count.min(LIST_SHOWN);
+    first.min(chosen).max(chosen + 1 - shown).clamp(0, count - shown)
+}
+
+/// The arrows that say a moving list of `count` rows goes on, shown from row `top` with its first row's top at
+/// `first_y`, `step` apart: the rows' arrow turned, flashing as theirs, at the screen's middle, over the list while it
+/// has rows above and under it while it has rows below.
+pub(super) fn draw_more(w: &World, links: &mut Links, (first_y, step): (i32, i32), top: i32, count: i32) {
+    let shown = count.min(LIST_SHOWN);
+    let p = |x: i32, y: i32| Point { x: MORE_X - CENTRE.0 + x, y: y - CENTRE.1 };
+    if top > 0 {
+        let y = first_y - MORE_ABOVE;
+        draw_arrow_at(w, links, [p(0, y), p(-8, y + 8), p(8, y + 8)], true);
+    }
+    if top + shown < count {
+        let y = first_y + (shown - 1) * step + MORE_BELOW;
+        draw_arrow_at(w, links, [p(0, y + 8), p(-8, y), p(8, y)], true);
+    }
 }
 /// The labels' x and the values' centre (Extra Options' places; Version 1's `VALUE_CENTRE`).
 const LABEL_X: i32 = 64;
@@ -224,6 +254,15 @@ fn frame_rate_value(rate: FrameRate) -> String {
     rate.most().map_or("Native".into(), |n| n.to_string())
 }
 
+/// The Widescreen row's value.
+fn widescreen_value(w: Widescreen) -> &'static str {
+    match w {
+        Widescreen::Off => "Off",
+        Widescreen::On => "On",
+        Widescreen::ZoomMovies => "Zoom_Movies",
+    }
+}
+
 /// The Performance row's value: Off, the frame rate alone, or the Mac's numbers too.
 fn readout_value(readout: Readout) -> &'static str {
     match readout {
@@ -260,6 +299,7 @@ fn values(w: &World) -> [Vec<u8>; ROWS.len()] {
         p.scale.label().replace(' ', "_").into_bytes(),
         size.into_bytes(),
         resolution_label(p.resolution).into_bytes(),
+        widescreen_value(p.widescreen).as_bytes().to_vec(),
         look.as_bytes().to_vec(),
         on(p.smooth),
         effects.as_bytes().to_vec(),
@@ -332,6 +372,11 @@ fn help(w: &World, row: i32) -> String {
         CORNERS_ROW => "Corners snap to whole pixels".into(),
         TEXTURES_ROW if p.steady_textures => "Textures placed by depth".into(),
         TEXTURES_ROW => "Textures flat, as the console".into(),
+        WIDESCREEN_ROW => match p.widescreen {
+            Widescreen::Off => "The 4:3 picture, black beside it".into(),
+            Widescreen::On => "More of the world at the sides".into(),
+            Widescreen::ZoomMovies => "Wide, the movies zoomed to fill".into(),
+        },
         CLEAR_MAPS_ROW if p.clear_maps => "Maps from clearer pictures".into(),
         CLEAR_MAPS_ROW => "The game's own maps".into(),
         LIGHTING_ROW if !p.lighting => "The original's light".into(),
@@ -412,7 +457,7 @@ pub fn one_switch(p: &Picture, lines: u32) -> Vec<(String, Picture)> {
 pub fn one_switch_near(p: &Picture, lines: u32, near: Option<i32>) -> Vec<(String, Picture)> {
     // (Each picture with the row it came by and the picture it was stepped from.)
     let mut all: Vec<(i32, String, Picture, Picture)> = vec![(-1, "in force".to_string(), *p, *p)];
-    let rows: Vec<i32> = (0..ROWS.len() as i32).filter(|&r| r != DISPLAY_ROW && r != FRAME_RATE_ROW && r != READOUT_ROW && r != SIDE_ROW).collect();
+    let rows: Vec<i32> = (0..ROWS.len() as i32).filter(|&r| r != DISPLAY_ROW && r != FRAME_RATE_ROW && r != READOUT_ROW && r != SIDE_ROW && r != WIDESCREEN_ROW).collect();
     for &row in &rows {
         round_row(&mut all, row, "", p, row, lines);
     }
@@ -502,7 +547,7 @@ pub fn every_reachable(p: &Picture, lines: u32) -> Vec<Picture> {
     while at < all.len() {
         let from = all[at];
         at += 1;
-        for row in (0..ROWS.len() as i32).filter(|&r| r != DISPLAY_ROW && r != FRAME_RATE_ROW) {
+        for row in (0..ROWS.len() as i32).filter(|&r| r != DISPLAY_ROW && r != FRAME_RATE_ROW && r != WIDESCREEN_ROW) {
             for step in [1, -1] {
                 let mut q = from;
                 step_picture(&mut q, row, step, lines);
@@ -540,6 +585,7 @@ fn step_picture(p: &mut Picture, row: i32, step: i32, lines: u32) {
         CORNERS_ROW if p.steady != Steady::Off => p.steady_corners = !p.steady_corners,
         TEXTURES_ROW if p.steady != Steady::Off => p.steady_textures = !p.steady_textures,
         CLEAR_MAPS_ROW => p.clear_maps = !p.clear_maps,
+        WIDESCREEN_ROW => p.widescreen = p.widescreen.stepped(step),
         GROUNDING_ROW => {
             // Off, Original, Contact, round (the owner, Nov 23: "when I open it, it's off, original, and this").
             let at = match (p.grounding, p.ground_way) {
@@ -637,16 +683,7 @@ pub(super) fn draw(w: &mut World, services: &mut Services<'_>, links: &mut Links
     for row in top..top + SHOWN {
         draw_row(w, services, links, row, (0, VALUE_X), first + (row - top) * step, row == chosen);
     }
-    // The list goes on above, below: the rows' arrow turned, flashing as theirs.
-    let p = |x: i32, y: i32| Point { x: MORE_X - CENTRE.0 + x, y: y - CENTRE.1 };
-    if top > 0 {
-        let y = first - MORE_ABOVE;
-        draw_arrow_at(w, links, [p(0, y), p(-8, y + 8), p(8, y + 8)], true);
-    }
-    if top + SHOWN < ROWS.len() as i32 {
-        let y = first + (SHOWN - 1) * step + MORE_BELOW;
-        draw_arrow_at(w, links, [p(0, y + 8), p(-8, y), p(8, y)], true);
-    }
+    draw_more(w, links, (first, step), top, ROWS.len() as i32);
     let line = help(w, chosen);
     let x = 160 - width(w, line.as_bytes()) / 2;
     write(w, services, x, help_y, line.as_bytes(), WHITE);
@@ -702,7 +739,7 @@ fn band_value_x(w: &World) -> i32 {
 fn every_value(w: &World) -> Vec<Vec<u8>> {
     let label = |s: &str| s.replace(' ', "_").into_bytes();
     let p = &w.picture;
-    let mut all: Vec<Vec<u8>> = ["Original", "Native", "Custom", "Auto", "On", "Off", "Full_Color", "Jitter", "Original_Dither", "Original_Fine", "Window", "Full_Screen", "Soft_edges", "Real_lamp", "Hard_edges", "240", "120", "60", "30"]
+    let mut all: Vec<Vec<u8>> = ["Original", "Native", "Custom", "Auto", "On", "Off", "Full_Color", "Jitter", "Original_Dither", "Original_Fine", "Window", "Full_Screen", "Zoom_Movies", "Soft_edges", "Real_lamp", "Hard_edges", "240", "120", "60", "30"]
         .iter()
         .map(|s| s.as_bytes().to_vec())
         .collect();

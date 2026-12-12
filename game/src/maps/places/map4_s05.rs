@@ -449,12 +449,8 @@ pub fn update_world_objects(w: &mut World, _s: &mut Services<'_>) {
             st(w).presets_set = true;
         }
         if flag(w, FLOATSTINGER_COME) {
-            let model = st(w).kidn05_model;
-            map::add_object(w, model, KIDN05_AT, [0, 0, 0]);
             w.map.physics.set_flag_bits(crate::physics::FLAG_OBJECTS_ALT);
         } else {
-            let model = st(w).kidn04_model;
-            map::add_object(w, model, KIDN04_AT, [0, 0, 0]);
             w.map.physics.set_flag_bits(crate::physics::FLAG_OBJECTS);
         }
     } else if crate::maps::harry_in_chunk(z, 6) {
@@ -472,6 +468,13 @@ pub fn update_world_objects(w: &mut World, _s: &mut Services<'_>) {
             set_flag(w, CRICHTON_KOONTZ_CROSSING_MARK);
         }
         w.map.physics.clear_flag_bits(0xFFFF);
+    }
+    // KIDN05 or KIDN04 drawn from its row of chunks, and from the rows beside too while the ground under it is drawn
+    // (decision FARTHER); solid only in its own (above).
+    let row_3 = |_x, z| crate::maps::harry_in_chunk(z, 3);
+    let (model, at) = if flag(w, FLOATSTINGER_COME) { (st(w).kidn05_model, KIDN05_AT) } else { (st(w).kidn04_model, KIDN04_AT) };
+    if crate::maps::objects::drawn_from(w, at, row_3) {
+        map::add_object(w, model, at, [0, 0, 0]);
     }
 }
 

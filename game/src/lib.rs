@@ -46,7 +46,7 @@ mod text;
 mod world;
 
 pub use data::{GameData, PICTURE, VibrationStep};
-pub use settings::{KeptOptions, keep_options, keep_options_from_now};
+pub use settings::{KeptOptions, keep_options, keep_options_from_now, sound_original, speaker_off};
 pub use world::{ProgramsMade, World};
 
 use engine::Services;

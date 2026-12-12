@@ -33,9 +33,35 @@ pub struct ToneNote {
     pub fine: i32,
 }
 
-/// Keys on `n`: each of its program's tones that covers the note on a voice of its own. The voice of the last, None
-/// when no tone covers the note.
-pub fn key_on(w: &mut World, services: &mut Services<'_>, n: DirectNote) -> Option<usize> {
+/// What keying on a note directly gave (`key_on`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyedOn {
+    /// The voice the last tone covering the note plays on.
+    Voice(usize),
+    /// The last tone covering the note found no voice (Original's: its 24 voices all taken).
+    NoVoice,
+    /// No tone covers the note.
+    NoTone,
+}
+
+impl KeyedOn {
+    /// The voice as the game takes it: -1 for none, and `left` (the left volume it was asked at) when no tone covers
+    /// the note (Version 1's own: its driver then gives back what its caller held there).
+    pub fn voice_or(self, left: i32) -> i32 {
+        match self {
+            KeyedOn::Voice(vo) => vo as i32,
+            KeyedOn::NoVoice => -1,
+            KeyedOn::NoTone => left,
+        }
+    }
+}
+
+/// Keys on `n`: each of its program's tones that covers the note on a voice of its own. What the last of them gave
+/// (`NoTone` when none covers the note).
+pub fn key_on(w: &mut World, services: &mut Services<'_>, n: DirectNote) -> KeyedOn {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::direct_key_on(w, n);
+    }
     let covering: Vec<usize> = match w.sound.voices.bank(n.bank).and_then(|b| b.program(n.program)) {
         Some(p) => p.tones.iter().enumerate().filter(|(_, t)| covers(t, n.note)).map(|(i, _)| i).collect(),
         None => Vec::new(),
@@ -48,7 +74,7 @@ pub fn key_on(w: &mut World, services: &mut Services<'_>, n: DirectNote) -> Opti
             last = Some(free);
         }
     }
-    last
+    last.map_or(KeyedOn::NoTone, KeyedOn::Voice)
 }
 
 /// The last note that plays directly: the songs' notes run 0 to 127, and a note past them plays nothing even on a
@@ -63,6 +89,9 @@ pub(super) fn covers(t: &voices::Tone, note: i32) -> bool {
 /// Keys off note `note` of bank `bank`'s program `program` on every voice that plays it directly, with its tone's
 /// release.
 pub fn key_off(w: &mut World, services: &mut Services<'_>, bank: i32, program: usize, note: i32) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::direct_key_off(w, bank, program, note);
+    }
     let v = &mut w.sound.voices;
     for vo in 0..v.voices.len() {
         let voice = v.voices[vo];
@@ -141,6 +170,9 @@ pub(super) fn play_tone(w: &mut World, services: &mut Services<'_>, vo: usize, t
 /// Keys on tone `t` at volumes `left`, `right` (0-127) on a voice whose sound has ended (else a new one): the voice,
 /// or None when it could not play.
 pub fn key_on_tone(w: &mut World, services: &mut Services<'_>, t: ToneNote, left: i32, right: i32) -> Option<usize> {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::key_on_tone(w, t, left, right);
+    }
     let vo = free_voice(&mut w.sound.voices, services);
     play_tone(w, services, vo, t, left, right).then_some(vo)
 }
@@ -148,11 +180,17 @@ pub fn key_on_tone(w: &mut World, services: &mut Services<'_>, t: ToneNote, left
 /// Keys on tone `t` at volumes `left`, `right` (0-127) on voice `vo`, a voice of the sound's own (the radio's
 /// loops', `RADIO_VOICES`): what it still plays there is cut first. Whether it could play.
 pub fn key_on_voice(w: &mut World, services: &mut Services<'_>, vo: usize, t: ToneNote, left: i32, right: i32) -> bool {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::play_tone(w, vo, t, left, right);
+    }
     play_tone(w, services, vo, t, left, right)
 }
 
 /// Keys off voice `vo` if it plays a note keyed on directly, with its tone's release.
 pub fn key_off_voice(w: &mut World, services: &mut Services<'_>, vo: usize) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::key_off_voice(w, vo);
+    }
     let v = &mut w.sound.voices;
     if v.voices.get(vo).is_some_and(|x| x.playing != 0 && x.owner == Owner::Direct) {
         v.voices[vo].playing = 0;
@@ -163,6 +201,9 @@ pub fn key_off_voice(w: &mut World, services: &mut Services<'_>, vo: usize) {
 
 /// Cuts voice `vo` if it plays a note keyed on directly.
 pub fn cut_voice(w: &mut World, services: &mut Services<'_>, vo: usize) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::cut_voice(w, vo);
+    }
     let v = &mut w.sound.voices;
     if v.voices.get(vo).is_some_and(|x| x.playing != 0 && x.owner == Owner::Direct) {
         v.voices[vo].playing = 0;
@@ -179,10 +220,20 @@ pub fn voice_pitch(w: &World, vo: usize) -> u16 {
 /// Changes voice `vo`'s sound as it plays: its volumes `left`, `right` (the voice's own range) and its pitch `pitch`,
 /// at the frame's place; the voice's own volumes and note are left as they are.
 pub fn change_voice(w: &mut World, services: &mut Services<'_>, vo: usize, left: i32, right: i32, pitch: u16) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::change_voice(w, vo, left, right, pitch);
+    }
     let v = &mut w.sound.voices;
     if vo >= v.voices.len() {
         return;
     }
     voices::send(v, services, Command::Volume { voice: vo, left, right }, None, None);
     voices::send(v, services, Command::Pitch { voice: vo, pitch }, None, None);
+}
+
+/// The game reads a voice's words back after keying a sound on (its pitch): in Original, the step it costs.
+pub fn read_back(w: &mut World, vo: usize) {
+    if w.sound.voices.exact.is_some() {
+        super::exact_notes::read_back(w, vo);
+    }
 }

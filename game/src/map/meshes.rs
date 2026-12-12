@@ -36,6 +36,10 @@ use crate::records::pictures3d::{self, Pictures3d};
 pub(crate) const ROOM: u16 = 0x101;
 pub(crate) const OBJECT: u16 = 0x102;
 pub(crate) const GLOW: u16 = 0x103;
+/// A room's surface carried on past its end (map/carried.rs), by its room's place on the grid.
+pub(crate) const CARRIED: u16 = 0x104;
+/// A hole of a room's set mended (map/carried.rs), by its room's place on the grid.
+pub(crate) const MENDED: u16 = 0x105;
 pub(crate) const HARRY: u16 = 0x110;
 pub(crate) const CHARACTER: u16 = 0x111;
 pub(crate) const HELD: u16 = 0x112;
@@ -46,6 +50,16 @@ pub(crate) const WORLD_LIGHT: u16 = 0x120;
 /// A room's id: its chunk's place on the grid.
 pub(crate) fn room_id(x: i32, z: i32) -> Id {
     Id::of(ROOM, (x as u16 as u64) << 16 | z as u16 as u64)
+}
+
+/// The id of a room's piece carried on past its end (map/carried.rs): its chunk's place on the grid.
+pub(crate) fn carried_id(x: i32, z: i32) -> Id {
+    Id::of(CARRIED, (x as u16 as u64) << 16 | z as u16 as u64)
+}
+
+/// The id of a room's piece that mends a hole in its set (map/carried.rs): its chunk's place on the grid.
+pub(crate) fn mended_id(x: i32, z: i32) -> Id {
+    Id::of(MENDED, (x as u16 as u64) << 16 | z as u16 as u64)
 }
 
 /// A map object's id: its model's number, the call that added it and which of that call's objects of the model it is

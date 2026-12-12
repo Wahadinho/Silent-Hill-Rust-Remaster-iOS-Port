@@ -4,16 +4,16 @@
 
 //! The pause menu's rows (the owner's menus, Nov 15; Version 1's pause menu, its addons game_menus.rs and the owner's
 //! design of Oct 16): under the game's own blinking PAUSED, in the style of the game's Options rows, Resume, Brightness,
-//! Graphics & Music and Return to Title, the cursor on Resume each time the pause opens.
+//! Graphics and Return to Title, the cursor on Resume each time the pause opens.
 //!
 //! - Up and Down choose a row (round, the Move sound, the underline sliding over 8 frames as the Options'). The enter
 //!   buttons, but the pause button, choose; a cancel button resumes, as the pause button does (no sound).
-//! - Resume: back to the game. Brightness and Graphics & Music: the Confirm sound, and the game's own Options screen
+//! - Resume: back to the game. Brightness and Graphics: the Confirm sound, and the game's own Options screen
 //!   opens on that screen (`trip`), the game faded out as it is for the Options from play; leaving it comes back to the
 //!   pause with the cursor on the row that opened it (`returning`). Return to Title asks to confirm (No chosen first,
 //!   "unsaved progress will be lost"): Yes goes to the title by the game's warm reset (`States::title_asked`).
 //!
-//! Left out of Version 1's menu: Capture Sound (a feature to wait for), and Graphics & Music over the paused game at a
+//! Left out of Version 1's menu: Capture Sound (a feature to wait for), and its Graphics & Music page over the paused game at a
 //! quarter of its brightness (the page is the Options' own, as from the Options list; its Show the game is every
 //! settings page's: show_game.rs).
 //!
@@ -28,7 +28,7 @@ use super::{HIGHLIGHT_FRAMES, Links, SOUND_CANCEL, SOUND_CONFIRM, SOUND_MOVE, WH
 use crate::{World, maths, text};
 
 /// The rows.
-const ROWS: [&[u8]; 4] = [b"Resume", b"Brightness", b"Graphics_&_Music", b"Return_to_Title"];
+const ROWS: [&[u8]; 4] = [b"Resume", b"Brightness", b"Graphics", b"Return_to_Title"];
 pub(crate) const RESUME: i32 = 0;
 pub(crate) const BRIGHTNESS: i32 = 1;
 pub(crate) const GRAPHICS: i32 = 2;

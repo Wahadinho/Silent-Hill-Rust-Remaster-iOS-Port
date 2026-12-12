@@ -7,7 +7,9 @@
 //! own module. The hand-over half is `map::add_object`'s and `map::objects::hand_over`'s, apart from this rule half.
 //!
 //! An object's models are named once as the place is entered, then added each frame it shows. What decides that is the
-//! 40 m cell Harry stands in, or the chunk he stands in, and a pair of story flags.
+//! 40 m cell Harry stands in, or the chunk he stands in, and a pair of story flags. The drawing goes farther (decision
+//! FARTHER, `drawn_from`): outdoors an object is drawn from the cells beside its own too, while the ground it lies on is
+//! drawn; the places' rules keep their own cells.
 
 use crate::maths::Vector;
 use crate::{World, events, map};
@@ -26,6 +28,39 @@ pub fn in_chunk(harry: i32, positive_offset: i32, positive_chunk: i32, negative_
 /// The 40 m grid cell Harry is in, as the game numbers them: x + z * 256, each counted from 16 or so.
 pub fn harry_cell(w: &World) -> i32 {
     let [x, _, z] = w.harry.position;
+    let cx = x / CHUNK + if x > 0 { 17 } else { 15 };
+    let cz = z / CHUNK + if z > 0 { 17 } else { 15 };
+    cx + (cz << 8)
+}
+
+/// Whether a thing at `at` that a place's code draws while Harry stands where `gate` says (`gate(x, z)`, of Harry's x
+/// and z: the 40 m cells or chunks it is drawn from) is drawn this frame (decision FARTHER): where Harry stands now (the
+/// game's rule), or, outdoors, while Harry stands in a cell beside one of those (his place 40 m over on either axis or
+/// both) and the thing is within the farther drawing's reach, the ground it lies on drawn (map `within_farther_reach`).
+/// Only the drawing asks it: the place's rules (flags, sounds, collision, light) keep the game's own cells.
+pub fn drawn_from(w: &World, at: Vector, gate: impl Fn(i32, i32) -> bool) -> bool {
+    let [x, _, z] = w.harry.position;
+    if gate(x, z) {
+        return true;
+    }
+    if !w.map.chunks.within_farther_reach(at[0], at[2], w.light.seen()) {
+        return false;
+    }
+    (-1..=1).any(|dz: i32| (-1..=1).any(|dx: i32| gate(x.wrapping_add(dx.wrapping_mul(CHUNK)), z.wrapping_add(dz.wrapping_mul(CHUNK)))))
+}
+
+/// A place's rule for `drawn_from`: Harry in the chunks given for x and z (each the game's four numbers, `in_chunk`).
+pub fn in_chunks_at(x: (i32, i32, i32, i32), z: (i32, i32, i32, i32)) -> impl Fn(i32, i32) -> bool {
+    move |hx, hz| in_chunk(hx, x.0, x.1, x.2, x.3) && in_chunk(hz, z.0, z.1, z.2, z.3)
+}
+
+/// A place's rule for `drawn_from`: Harry in one of `cells`.
+pub fn in_cells(cells: &[i32]) -> impl Fn(i32, i32) -> bool + '_ {
+    move |x, z| cells.contains(&cell_at(x, z))
+}
+
+/// The 40 m grid cell of the place (`x`, `z`), as `harry_cell` numbers Harry's.
+pub fn cell_at(x: i32, z: i32) -> i32 {
     let cx = x / CHUNK + if x > 0 { 17 } else { 15 };
     let cz = z / CHUNK + if z > 0 { 17 } else { 15 };
     cx + (cz << 8)
@@ -54,18 +89,19 @@ pub fn name_models(w: &mut World, table: &[ByFlag]) -> Vec<usize> {
     table.iter().map(|o| map::set_model_name(w, o.name)).collect()
 }
 
-/// The rows of `table` shown in Harry's cell, their flags allowing them, by number in the table.
+/// The rows of `table` shown from Harry's cell (`drawn_from`: outdoors from the cells beside too), their flags allowing
+/// them, by number in the table.
 pub fn shown_by_flag(w: &World, table: &[ByFlag]) -> Vec<usize> {
-    let cell = harry_cell(w);
     let shows = |o: &ByFlag| {
-        (o.cells.is_empty() || o.cells.contains(&cell))
+        (o.cells.is_empty() || drawn_from(w, o.at, |x, z| o.cells.contains(&cell_at(x, z))))
             && (o.needs == 0 || events::story_flag(w, o.needs))
             && (o.hidden_by == 0 || !events::story_flag(w, o.hidden_by))
     };
     table.iter().enumerate().filter(|(_, o)| shows(o)).map(|(i, _)| i).collect()
 }
 
-/// Each object of `table` (models `models` from `name_models`) in Harry's cell, its flags allowing it, added this frame.
+/// Each object of `table` (models `models` from `name_models`) shown from Harry's cell, its flags allowing it, added
+/// this frame.
 pub fn show_by_flag(w: &mut World, models: &[usize], table: &[ByFlag]) {
     for i in shown_by_flag(w, table) {
         if let Some(&model) = models.get(i) {
@@ -86,11 +122,12 @@ pub struct LyingPickup {
     pub turn: [i16; 3],
 }
 
-/// Each pick-up of `table` in Harry's chunk, not taken, added this frame (`common` the numbers of the common models).
+/// Each pick-up of `table` shown from Harry's chunk (`drawn_from`: outdoors from the chunks beside too), not taken,
+/// added this frame (`common` the numbers of the common models).
 pub fn show_pickups(w: &mut World, common: &[usize], table: &[LyingPickup]) {
-    let [x, _, z] = w.harry.position;
     for (row, p) in table.iter().enumerate() {
-        if in_chunk(x, p.x.0, p.x.1, p.x.2, p.x.3) && in_chunk(z, p.z.0, p.z.1, p.z.2, p.z.3) && !events::story_flag(w, p.taken) {
+        let gate = |x: i32, z: i32| in_chunk(x, p.x.0, p.x.1, p.x.2, p.x.3) && in_chunk(z, p.z.0, p.z.1, p.z.2, p.z.3);
+        if drawn_from(w, p.at, gate) && !events::story_flag(w, p.taken) {
             map::add_one_of(w, common[p.model], row, p.at, p.turn);
         }
     }

@@ -32,7 +32,7 @@ use engine::controller::Buttons;
 use crate::maps::doors;
 use crate::maps::objects::LyingPickup;
 use crate::maps::pickups::{self, Pickup};
-use crate::maps::places::resort::{self, in_chunks};
+use crate::maps::places::resort;
 use crate::maps::places::{Hook, NONE, Place};
 use crate::maps::script::{self, deg, flag, next_step, q12, set_flag, set_step, step};
 use crate::maps::{MapState, objects, shared};
@@ -826,10 +826,12 @@ pub fn update_world_objects(w: &mut World, _s: &mut Services<'_>) {
         let state = st(w);
         (state.map_model, state.lock_model, state.common_models)
     };
-    if (in_chunks(w, (1, -2, -1, -2), (0, 0, -1, 1)) || in_chunks(w, (1, -2, -1, -2), (1, -1, 0, 0))) && !flag(w, MAP_TAKEN) {
+    // Each drawn from its chunks, and from the chunks beside too while the ground under it is drawn (decision FARTHER).
+    let (a, b) = (objects::in_chunks_at((1, -2, -1, -2), (0, 0, -1, 1)), objects::in_chunks_at((1, -2, -1, -2), (1, -1, 0, 0)));
+    if objects::drawn_from(w, MAP_OBJECT.1, |x, z| a(x, z) || b(x, z)) && !flag(w, MAP_TAKEN) {
         map::add_object(w, map_model, MAP_OBJECT.1, [0, 0, 0]);
     }
-    if in_chunks(w, (1, 2, -1, 2), (1, -2, -1, -2)) && !flag(w, DIAL_LOCK_OPEN) {
+    if objects::drawn_from(w, DIAL_LOCK_OBJECT.1, objects::in_chunks_at((1, 2, -1, 2), (1, -2, -1, -2))) && !flag(w, DIAL_LOCK_OPEN) {
         map::add_object(w, lock_model, DIAL_LOCK_OBJECT.1, DIAL_LOCK_OBJECT.2);
     }
     objects::show_pickups(w, &common, &GROUND_PICKUPS);

@@ -45,6 +45,7 @@ pub(super) fn set_music_volume(w: &mut World, left: i16, right: i16) {
     let option = w.sound.requests.option_music as i32;
     let scale = |v: i16| (v as i32 * option >> 7) as i16;
     w.songs.songs.set_volume(0, scale(left), scale(right));
+    crate::sound::original::mirror_state(w, |w| w.songs.songs.set_volume(0, scale(left), scale(right)));
 }
 
 /// The voice lines' left and right volumes (scaled by the options'), for their stream (part 2).
@@ -57,4 +58,5 @@ pub(super) fn set_voice_volume(w: &mut World, left: i16, right: i16) {
 pub(super) fn set_reverb_depth(w: &mut World, services: &mut Services<'_>, depth: u8) {
     w.sound.requests.reverb_depth = depth;
     notes::set_reverb_depth(w, services, depth as i16, depth as i16);
+    crate::sound::original::echo_depth(w, services, depth as i16, depth as i16);
 }

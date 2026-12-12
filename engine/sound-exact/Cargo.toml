@@ -1,0 +1,11 @@
+[package]
+name = "engine-sound-exact"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Sound: Original made exactly: the console's own sound rules in whole numbers at 44,100, a plain function of commands
+# stamped with their samples. No device and no other crate, so the game's driver can own one and make its samples.
+[lib]
+name = "engine_sound_exact"

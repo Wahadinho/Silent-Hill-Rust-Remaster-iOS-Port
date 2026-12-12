@@ -20,7 +20,7 @@
 # None given, the bundle carries none and every program is made on the player's Mac as before. Large (about 140 MB),
 # so never in the tree.
 # The bundle goes in <folder>/app.noindex/, a folder Spotlight does not search, so the owner's Spotlight shows only his
-# installed games. Prints the bundle's path.
+# installed games. Prints the bundle's path. The download's disk image is made of it by tools/pack-image.sh.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=$(sed -n 's/^const APP_NAME: &str = "\(.*\)";$/\1/p' "$root/app/src/main.rs")
@@ -49,8 +49,11 @@ if [ -n "$records" ]; then
 fi
 # The builder's home folder (their user name) is kept out of the program: the paths the compiler writes into it (in
 # its error messages) are renamed, so a shared app names nobody.
+# The build runs at background priority, so the Mac stays free for other work; PACK_FULL_SPEED=1 (a machine that does
+# nothing else, the release workflow's) builds at normal priority. The program is the same either way.
+priority="taskpolicy -b"; [ "$PACK_FULL_SPEED" = 1 ] && priority=
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=/builder" \
-  taskpolicy -b cargo build --release -p app --manifest-path "$root/Cargo.toml" >&2
+  $priority cargo build --release -p app --manifest-path "$root/Cargo.toml" >&2
 if [ -n "$programs" ]; then
   # The programs file read back by this build's own program (--check-programs: every library whole and stamped macOS
   # 14.0), as tools/dev-app.sh and tools/install-app.sh do: its first 8 bytes alone let a file cut short (every program
@@ -84,6 +87,9 @@ cp "$root/app/macos/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 # tools/licences/notices.py: a library without its notice stops the pack here).
 cp -R "$root/app/macos/licences" "$app/Contents/Resources/licences"
 python3 "$root/tools/licences/notices.py" "$app/Contents/Resources/licences" >&2
+# The app's own licence (the GNU General Public License, version 3: the file LICENSE at the root of the public source
+# tree) goes with every copy of the app; a tree without the file (the working project's) packs without it.
+if [ -f "$root/LICENSE" ]; then cp "$root/LICENSE" "$app/Contents/Resources/licences/LICENSE.txt"; fi
 plist="$app/Contents/Info.plist"
 cp "$root/app/macos/Info.plist" "$plist"
 id="local.$(echo "$name" | tr 'A-Z ' 'a-z-')"

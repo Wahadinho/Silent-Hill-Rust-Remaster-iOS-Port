@@ -18,6 +18,9 @@
 //!   not show the game's window and its steps have stopped, the sound stands still with the game (`hold`). The Mac
 //!   moves the stream to whatever output becomes the default by itself; a device that stops playing for good is
 //!   opened again by the keeper, which plays the steps on unheard meanwhile.
+//! - `exact` is Sound: Original made exactly: the console's own sound rules in whole numbers at 44,100, driven by
+//!   commands stamped with the sample each takes effect at; Version 1's kept traces through it give Version 1's sound
+//!   bit for bit (its test `trace`). Its own crate (engine/sound-exact), without the device, so the game can own one.
 //! - `compare` holds the checks against Version 1's recordings, both on the clock of the request's game frame: sound
 //!   starts, levels, the ear's bands, left-right likeness, each against a pass mark set from hearing.
 //!
@@ -42,14 +45,16 @@ pub mod device;
 pub mod fft;
 pub mod hold;
 pub mod kernel;
+pub mod rate_match;
 pub mod render;
 pub mod reverb;
 pub mod ring;
 pub mod steps;
 pub mod wav;
 
+pub use engine_sound_exact as exact;
 pub use kernel::Kernel;
-pub use render::{Counts, Renderer, Trash, render_offline};
+pub use render::{Counts, Renderer, Trash, render_offline, render_offline_traced};
 pub use reverb::{Ready, Reverb};
 pub use steps::{Prepare, Step, Timeline};
 pub use wav::Wav;

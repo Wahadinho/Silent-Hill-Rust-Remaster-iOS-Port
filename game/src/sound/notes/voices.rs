@@ -509,6 +509,9 @@ pub struct Voices {
     pub(crate) controller: Option<[f32; 2]>,
     /// While a menu's sound keys on: it is the app's own, the whole game's volume (the pause's mute) leaves it alone.
     pub(crate) own: bool,
+    /// Sound: Original's side, only in Original's own copy of this state (`sound::original`): the console's 24 voices
+    /// and its samples. None in the game's own copy.
+    pub exact: Option<Box<super::exact::Exact>>,
 }
 
 impl Voices {
@@ -575,6 +578,24 @@ pub(super) fn amount_of(volume: i32) -> f32 {
 
 /// Sends `command` to the mixer (none in a headless run) at the tick's place inside the frame.
 pub(super) fn send(v: &mut Voices, services: &mut Services<'_>, command: Command, envelope: Option<Envelope>, sample: Option<BankSound>) {
+    if let Some(x) = v.exact.as_deref_mut() {
+        use super::exact_notes as e;
+        match command {
+            Command::Volume { voice, left, right } => e::set_volumes(x, voice, left, right),
+            Command::Pitch { voice, pitch } => e::set_pitch(x, voice, pitch),
+            Command::Reverb { voice, on } => e::set_echo(x, voice, on),
+            Command::KeyOff { voice } => {
+                e::set_envelope(x, voice);
+                e::let_go_until(x, super::exact::bit(voice));
+            }
+            Command::Cut { voice } => e::cut(x, voice),
+            Command::Play { .. } => {}
+        }
+        if let Command::Play { voice, pitch, .. } | Command::Pitch { voice, pitch } = command {
+            v.voices[voice].pitch = pitch;
+        }
+        return;
+    }
     if let Some(log) = &mut v.log {
         log.push(command);
     }
@@ -646,7 +667,10 @@ pub(super) fn send_reverb(v: &Voices, services: &mut Services<'_>, settings: Rev
 
 /// Whether voice `vo`'s sound has ended (keyed off and released, or never made a sound): it can be taken again.
 /// In a headless run, once its note is let go.
-pub(super) fn ended(v: &Voices, services: &Services<'_>, vo: usize) -> bool {
+pub(super) fn ended(v: &mut Voices, services: &Services<'_>, vo: usize) -> bool {
+    if let Some(x) = v.exact.as_deref_mut() {
+        return x.state(super::exact::bit(vo)) == 0;
+    }
     let voice = &v.voices[vo];
     match (services.mixer, voice.sound) {
         (Some(mixer), Some(id)) => !mixer.playing(id),

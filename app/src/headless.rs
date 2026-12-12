@@ -57,6 +57,10 @@ pub struct Options {
     pub feel_log: Option<PathBuf>,
     /// Where each sound the game keys on directly is noted (`play.rs` `write_sound_log`), none: not.
     pub sound_log: Option<PathBuf>,
+    /// A trace of the sound (a check's: work/sound-exact/ours/FORMAT.txt): every command each step handed the mixer,
+    /// on its game frame and its sample at 44,100 and at the output rate, then each action as the renderer applied it
+    /// and each voice it let go; none: not written.
+    pub sound_trace: Option<PathBuf>,
     /// The game started from the save of this number in this folder (read only: the saves copied into the run's
     /// memory, so the run never writes there).
     pub load_save: Option<(u32, PathBuf)>,
@@ -115,6 +119,14 @@ pub fn run(o: &Options) -> Result<(), String> {
         (crate::feel::Steps::new(crate::feel::Feel::from_studio(carried.as_deref(), &settings)), Vec::new(), tuning)
     });
     let mut play = Play::new(&o.data, settings, saves, SoundOut::Offline(Vec::new()))?;
+    // A check of the window's sound path (SH_SOUND_STANDIN=<folder>): each step also handed to the sound device's own
+    // parts with a stand-in for the device (nothing opened, nothing heard), its blocks asked for on the run's clock.
+    let mut stand_in = std::env::var_os("SH_SOUND_STANDIN").map(|dir| {
+        let run = StandInRun::new(PathBuf::from(dir));
+        let (device, stand) = engine_sound::device::Device::stand_in(run.rate, GAME_FRAME, STANDIN_RESERVE);
+        play.stand_in = Some(device);
+        StandInRun { stand: Some(stand), ..run }
+    });
     play.wear_designs(&o.app_dir.as_ref().unwrap_or(&o.out).join("on-harry"));
     play.x_note.on = o.x_note;
     // Clear Maps' finer pictures when a run asks for them (SH_MAPS_FINISHED) or the app carries them (inside.rs), each
@@ -158,6 +170,8 @@ pub fn run(o: &Options) -> Result<(), String> {
     if let Some(reader) = draw.renderer.resources.reader() {
         play.draw_with(Box::new(reader));
     }
+    // The farther drawing's own reads waited for at each step boundary, so each picture is the same every run.
+    play.wait_for_drawn();
     draw.waited = Some(play.keep_waits());
     if let Some(file) = &o.watch {
         draw.watch = Some(crate::watch::Watch::new(file, o.watch_pictures.as_deref(), &mut draw.renderer)?);
@@ -190,6 +204,9 @@ pub fn run(o: &Options) -> Result<(), String> {
         if let Some(e) = draw.error.take().or_else(|| draw.watch.as_mut().and_then(|w| w.error.take())) {
             return Err(e);
         }
+        if let Some(s) = &mut stand_in {
+            s.play_to((now + beat).as_secs_f64());
+        }
         callback += 1;
         // fit-cost (measuring only): the game frame and the clock, every 10 frames.
         if (runner.counters().game_frames % 10 == 0 || runner.counters().game_frames == 1) && runner.counters().game_frames != fc_last {
@@ -201,6 +218,26 @@ pub fn run(o: &Options) -> Result<(), String> {
         watch.end()?;
     }
     let run_time = started.elapsed();
+    // Sound: Original's own samples (44,100, 16-bit, left then right) and, with SH_ORIGINAL_NOTES, what it said.
+    {
+        let (notes, samples, (ticks, lost)) = play.original_out();
+        if !samples.is_empty() {
+            let bytes: Vec<u8> = samples.iter().flat_map(|p| [p[0].to_le_bytes(), p[1].to_le_bytes()]).flatten().collect();
+            std::fs::write(o.out.join("sound-original.raw"), bytes).map_err(|e| format!("sound-original.raw: {e}"))?;
+            eprintln!("[original] samples {} ticks {ticks} lost {lost}", samples.len());
+        }
+        if let Some(path) = std::env::var_os("SH_ORIGINAL_NOTES") {
+            let mut text = String::new();
+            for line in notes {
+                text.push_str(&line);
+                text.push('\n');
+            }
+            std::fs::write(&path, text).map_err(|e| format!("the Original notes: {e}"))?;
+        }
+    }
+    if let Some(s) = &mut stand_in {
+        s.end(runner.counters().game_frames)?;
+    }
     play.end_named()?;
     play.end_sound_log()?;
 
@@ -212,7 +249,33 @@ pub fn run(o: &Options) -> Result<(), String> {
         crate::feel::record::write(dir, hands, &steps, &play, *tuning)?;
     }
     let mixer = play.mixer();
-    let samples = engine_sound::render_offline(SOUND_RATE, GAME_FRAME, mixer.samples(), mixer.streams(), steps, SOUND_TAIL);
+    let trace_out = match &o.sound_trace {
+        Some(path) => Some((path, sound_trace_commands(&steps))),
+        None => None,
+    };
+    let (samples, renderer_trace) =
+        engine_sound::render_offline_traced(SOUND_RATE, GAME_FRAME, mixer.samples(), mixer.streams(), steps, SOUND_TAIL, trace_out.is_some());
+    if let Some((path, mut lines)) = trace_out {
+        // The renderer's lines (`R S48 words`, `R S48 end voice=V`) on the 44,100 clock as well, then every line
+        // in the order of its stamp (a stable sort: one stamp's lines keep their order).
+        for line in renderer_trace {
+            let mut parts = line.splitn(3, ' ');
+            let (_, at, words) = (parts.next(), parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0), parts.next().unwrap_or(""));
+            let s44 = (u128::from(at) * 44_100 + u128::from(SOUND_RATE) / 2) / u128::from(SOUND_RATE);
+            let (kind, words) = match words.strip_prefix("end ") {
+                Some(rest) => ("E", rest),
+                None => ("P", words),
+            };
+            lines.push((s44 as u64, format!("{s44} {kind} {at} {words}")));
+        }
+        lines.sort_by_key(|(s, _)| *s);
+        let mut text = String::from("# Our sound trace (trace version 1): work/sound-exact/ours/FORMAT.txt\n");
+        for (_, line) in lines {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        std::fs::write(path, text).map_err(|e| format!("the sound trace {}: {e}", path.display()))?;
+    }
     let loudest = samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     let wav = engine_sound::Wav { rate: SOUND_RATE, channels: 2, samples };
     let sound_seconds = wav.frames() as f64 / f64::from(SOUND_RATE);
@@ -595,6 +658,7 @@ impl Draw for Offline {
                 self.renderer.set_looks(self.looks_file.in_game(rows.0, rows.1, rows.2));
             }
             two.screen_lines = gpu::camera::fitted(self.out.width, self.out.height).height as u32;
+            two.screen_size = [self.out.width, self.out.height];
             // (EVERY_MIX set: every mix of settings asked at once, once the first picture has asked its own programs.)
             if self.renderer.prepared_yet()
                 && let Some(every_mix) = self.every_mix.take()
@@ -915,4 +979,142 @@ fn counters_text(
     let _ = writeln!(s, "most_draws_a_picture={} things_left_out={} wholly_fogged_left_out={}", draw.most_draws, draw.left_out, draw.fogged_out);
     let _ = writeln!(s, "sound_seconds={sound_seconds:.2} sound_loudest={loudest:.4} sound_render_seconds={:.2}", sound_time.as_secs_f64());
     s
+}
+
+/// The commands' part of the sound trace (`--sound-trace`, work/sound-exact/ours/FORMAT.txt), each line with its
+/// sample at 44,100: `S G FRAME S48 N` a step's frame start and its count of commands, `S M FRAME WHEN S48 WORDS` a
+/// command (WHEN in 44,100ths after its frame's start); a sample's or a stream's sound named by its number.
+fn sound_trace_commands(steps: &[engine::mixer::StepCommands]) -> Vec<(u64, String)> {
+    use engine::mixer::{Command, When};
+    let t44 = engine_sound::Timeline::new(44_100, GAME_FRAME);
+    let tout = engine_sound::Timeline::new(SOUND_RATE, GAME_FRAME);
+    let mut out = Vec::new();
+    for step in steps {
+        let words: Vec<(u32, String)> = step
+            .commands
+            .iter()
+            .filter_map(|c| {
+                let w = match &c.command {
+                    Command::Play { voice, spec } => format!(
+                        "play voice={} sample={} loop={} rate={} left={} right={} reverb={} envelope={:?}",
+                        voice.0, spec.sample.0, spec.loop_start.map_or(-1, |l| l as i64), spec.rate, spec.left, spec.right, spec.reverb, spec.envelope
+                    ),
+                    Command::OnController { .. } | Command::Touch { .. } | Command::Tones { .. } => return None,
+                    Command::Reverb { settings, left, right } => format!("reverb_depth left={left} right={right} settings={settings:?}"),
+                    other => format!("{other:?}"),
+                };
+                Some((c.at.0, w))
+            })
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        let f = step.frame;
+        let s = t44.sample(f, When(0));
+        out.push((s, format!("{s} G {f} {} {}", tout.sample(f, When(0)), words.len())));
+        for (at, w) in words {
+            let s = t44.sample(f, When(at));
+            out.push((s, format!("{s} M {f} {at} {} {w}", tout.sample(f, When(at)))));
+        }
+    }
+    out
+}
+
+/// The window's room for a step's sound (window.rs `SOUND_RESERVE`), for the stand-in.
+const STANDIN_RESERVE: Duration = Duration::from_millis(50);
+
+/// A check run's stand-in for the sound device (SH_SOUND_STANDIN=<folder>): blocks of SH_STANDIN_BLOCK output samples
+/// (512) at SH_STANDIN_RATE (48,000) on a device clock SH_STANDIN_PPM parts in a million fast (slow when negative; 0),
+/// each asked for once the run's clock has passed its time. It writes into the folder: `handover.raw` (Original's
+/// samples as they reached the rate match: 44,100, 16-bit, left then right), `ahead.txt` (each second of the device:
+/// the time, the game's samples kept ahead smoothed, the correction in parts in a million, gaps) and `standin.txt`
+/// (the counts and the device thread's time).
+struct StandInRun {
+    stand: Option<engine_sound::device::StandIn>,
+    dir: PathBuf,
+    rate: u32,
+    block: usize,
+    ppm: f64,
+    blocks: u64,
+    buffer: Vec<f32>,
+    spent: Duration,
+    lines: String,
+    next_line: f64,
+    peak: f32,
+    not_finite: u64,
+}
+
+impl StandInRun {
+    fn new(dir: PathBuf) -> StandInRun {
+        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        let rate = env("SH_STANDIN_RATE").unwrap_or(48_000.0) as u32;
+        let block = env("SH_STANDIN_BLOCK").unwrap_or(512.0) as usize;
+        StandInRun {
+            stand: None,
+            dir,
+            rate,
+            block,
+            ppm: env("SH_STANDIN_PPM").unwrap_or(0.0),
+            blocks: 0,
+            buffer: vec![0.0; 2 * block],
+            spent: Duration::ZERO,
+            lines: String::new(),
+            next_line: 0.0,
+            peak: 0.0,
+            not_finite: 0,
+        }
+    }
+
+    /// Every block due before `t` seconds of the run's clock.
+    fn play_to(&mut self, t: f64) {
+        let Some(stand) = &mut self.stand else { return };
+        let period = self.block as f64 / (f64::from(self.rate) * (1.0 + self.ppm * 1e-6));
+        if self.blocks == 0 {
+            stand.record_original();
+        }
+        while (self.blocks as f64) * period < t {
+            let started = Instant::now();
+            stand.block(&mut self.buffer);
+            self.spent += started.elapsed();
+            for &s in &self.buffer {
+                if s.is_finite() {
+                    self.peak = self.peak.max(s.abs());
+                } else {
+                    self.not_finite += 1;
+                }
+            }
+            let at = self.blocks as f64 * period;
+            if at >= self.next_line {
+                let (c, _, _) = stand.original();
+                let _ = writeln!(self.lines, "{at:.3} {:.1} {:.2} {} {}", c.ahead, c.correction * 1e6, c.gaps, stand.mix());
+                self.next_line += 1.0;
+            }
+            self.blocks += 1;
+        }
+    }
+
+    fn end(&mut self, game_frames: u64) -> Result<(), String> {
+        let Some(stand) = &mut self.stand else { return Ok(()) };
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let record = stand.take_record();
+        let bytes: Vec<u8> = record.iter().flat_map(|p| [p[0].to_le_bytes(), p[1].to_le_bytes()]).flatten().collect();
+        std::fs::write(self.dir.join("handover.raw"), bytes).map_err(|e| format!("handover.raw: {e}"))?;
+        std::fs::write(self.dir.join("ahead.txt"), &self.lines).map_err(|e| format!("ahead.txt: {e}"))?;
+        let (c, point, written) = stand.original();
+        let (clear, clear_now) = stand.clear();
+        let seconds = self.blocks as f64 * self.block as f64 / f64::from(self.rate);
+        let text = format!(
+            "game_frames {game_frames}\ndevice_seconds {seconds:.3}\nrate {} block {} ppm {}\nhanded {} pairs\noriginal {c:?}\npoint {point:.3} written {written}\nclear {clear:?} now {clear_now}\npeak {} not_finite {}\nthread_ms {:.1} share_of_a_core {:.3}%\n",
+            self.rate,
+            self.block,
+            self.ppm,
+            record.len(),
+            self.peak,
+            self.not_finite,
+            ms(self.spent),
+            100.0 * self.spent.as_secs_f64() / seconds.max(1e-9),
+        );
+        eprint!("[stand-in] {text}");
+        std::fs::write(self.dir.join("standin.txt"), text).map_err(|e| format!("standin.txt: {e}"))
+    }
 }

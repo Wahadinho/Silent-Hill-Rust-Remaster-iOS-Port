@@ -154,6 +154,94 @@ impl WorldLight {
     }
 }
 
+/// How far the world is seen this step by its light (decision REACH, the owner's, Dec 11: nothing appears in front of
+/// him), from the light's own values; the drawing alone asks it (map/chunks.rs). With the fog on: as far as the fog lets,
+/// which the drawing's own areas already reach (the renderer cuts at the fog). With no fog, by whether a surface's shade
+/// can reach the game's black cut (`BLACK_CUT` with a light, as the renderer blacks a corner under it; above none with no
+/// light): the ambient light alone reaching it, everywhere; a point light, to the farthest place straight ahead whose
+/// shade, facing it squarely, reaches it with the ambient light (`point_reach`); a light from one way reaching it at
+/// all, everywhere (it does not fall with distance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightReach {
+    /// The fog, or nothing seen: the drawing's own areas only.
+    Areas,
+    /// Within `reach` of the light at (`x`, `z`) on the ground (all 1/256 metre).
+    Within { x: i32, z: i32, reach: i32 },
+    /// Everything drawn is seen.
+    Everywhere,
+}
+
+/// The game's black cut with a light and no fog: a corner whose shade is under 8 (of 128) is drawn black (Version 1's
+/// gfx/mesh.rs `draw_lit_quad`; engine/gpu scene.wgsl `game_corner`).
+const BLACK_CUT: i32 = 8;
+
+/// Where the game's point-light projection holds its depth (64 metres, 1/256 metre): past it the shade no longer falls.
+const HELD: i32 = 16384;
+
+/// Nearer than this (0.75 metre, 1/256 metre) the projection holds its factor, and the shade rises with the distance.
+const NEAREST: i32 = 192;
+
+impl WorldLight {
+    /// How far the world is seen by the light this step (`LightReach`).
+    pub fn seen(&self) -> LightReach {
+        if self.fog.on {
+            return LightReach::Areas;
+        }
+        // (The ambient light in 128ths, as the renderer takes it.)
+        let ambient = self.ambient >> 5;
+        let cut = if self.kind == NO_LIGHT { 1 } else { BLACK_CUT };
+        if ambient >= cut {
+            return LightReach::Everywhere;
+        }
+        match self.kind {
+            POINT_LIGHT => match point_reach(self.strength, cut - ambient) {
+                None => LightReach::Everywhere,
+                Some(0) => LightReach::Areas,
+                Some(reach) => LightReach::Within { x: self.place[0] >> 4, z: self.place[2] >> 4, reach },
+            },
+            SPOTLIGHT if (self.strength.max(0) + self.ambient) >> 5 >= cut => LightReach::Everywhere,
+            _ => LightReach::Areas,
+        }
+    }
+}
+
+/// The game's point-light shade (128ths, without the ambient light) at `d` (1/256 metre) straight ahead of a light of
+/// strength `strength` (4096ths), facing it squarely: the renderer's formula, in its whole numbers and holds
+/// (engine/gpu scene.wgsl `point_shade` and `light_reach`; Version 1's gfx/mesh.rs `shade_by_point_light`).
+fn shade_ahead(strength: i32, d: i32) -> i32 {
+    let s = f64::from(strength) / 4096.0;
+    let d = f64::from(d.max(1));
+    let depth = (d * d / 4096.0).floor().min(65535.0);
+    let reach = if depth <= 8.0 { 131071.0 / 65536.0 } else { 16.0 / depth };
+    let x = (reach * s * d).clamp(0.0, 2047.0).floor();
+    let y = (reach * d).clamp(0.0, 2047.0).floor();
+    let cue = (16.0 * reach * (16.0 * s).floor()).clamp(0.0, 4096.0).floor();
+    let lit = (((x * y + y * (cue / 16.0).floor()) / 32.0).floor() - 16.0).max(0.0);
+    (lit + ((x / 2.0).floor() + (cue / 4.0).floor()).min(48.0)) as i32
+}
+
+/// How far straight ahead (1/256 metre) a point light of strength `strength` (4096ths) gives a shade of at least
+/// `needed` (128ths): the farthest such place (the shade falls from 0.75 to 64 metres); 0 when none does; None when it
+/// still does where the projection holds (64 metres), as then it does everywhere farther too.
+fn point_reach(strength: i32, needed: i32) -> Option<i32> {
+    if shade_ahead(strength, HELD) >= needed {
+        return None;
+    }
+    if shade_ahead(strength, NEAREST) < needed {
+        return Some(0);
+    }
+    let (mut seen, mut unseen) = (NEAREST, HELD);
+    while unseen - seen > 1 {
+        let middle = (seen + unseen) / 2;
+        if shade_ahead(strength, middle) >= needed {
+            seen = middle;
+        } else {
+            unseen = middle;
+        }
+    }
+    Some(seen)
+}
+
 /// Points the light: the custom light (the flashlight or a cutscene's spotlight) at the attachment's angles, turning
 /// with its turn bone; unless the light is a spotlight and the camera's road has a lens flare kind of its own (0, 2-5):
 /// then no turn bone and that kind's angles, the default kind (0) also with no strength. Returns the strength
@@ -285,4 +373,29 @@ mod tests {
         assert_eq!(l.shade_at(0, 0, -1024 << 4), 0);
         assert_eq!(l.shade_at(0, 0, 0), 204);
     }
+
+    /// The reach of the presets with a light and no fog, by the game's formula: the dark streets' flashlight (preset 3,
+    /// spotlight 5324, no ambient light) about 20.8 m; the indoor flashlight (2867) about 11.2 m; the lighter (2048)
+    /// about 8 m; preset 14 (2867, ambient 204) about 44.8 m; preset 16 (5734, ambient 204) everywhere (past the hold).
+    #[test]
+    fn seen_by_the_presets() {
+        let at = |strength: i32, ambient: i32| {
+            let l = WorldLight { kind: POINT_LIGHT, ambient, strength, ..WorldLight::default() };
+            match l.seen() {
+                LightReach::Within { reach, .. } => Some(reach as f64 / 256.0),
+                LightReach::Everywhere => None,
+                LightReach::Areas => Some(0.0),
+            }
+        };
+        let near = |r: Option<f64>, m: f64| r.is_some_and(|r| (r - m).abs() < 0.5);
+        assert!(near(at(5324, 0), 20.8), "{:?}", at(5324, 0));
+        assert!(near(at(2867, 0), 11.2), "{:?}", at(2867, 0));
+        assert!(near(at(2048, 0), 8.0), "{:?}", at(2048, 0));
+        assert!(near(at(2867, 204), 44.8), "{:?}", at(2867, 204));
+        assert_eq!(at(5734, 204), None);
+        assert_eq!(at(7372, 614), None);
+        let fog = WorldLight { kind: POINT_LIGHT, strength: 5324, fog: Fog { on: true, ..Fog::default() }, ..WorldLight::default() };
+        assert_eq!(fog.seen(), LightReach::Areas);
+    }
+
 }

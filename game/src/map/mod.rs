@@ -5,6 +5,7 @@
 //! The map Harry is in: entering it, the chunks chosen around him, its rooms, and what of the world exists each step
 //! handed over (`hand_over`): the camera, the light and fog, the rooms shown with their glows, the map's objects.
 
+mod carried;
 mod chunks;
 pub use chunks::chunk_world;
 mod enter;
@@ -81,7 +82,7 @@ pub fn chunk_needed_now(w: &World) -> bool {
 /// screen effects drawn after them, the fog's box, the brightness and the tints' overlap, are the renderer's from the
 /// handed light and fog.)
 pub fn draw_world_chunks(w: &mut World) {
-    let rooms = chunks::shown_chunks(&w.map.chunks, &w.files);
+    let rooms = chunks::shown_chunks(&w.map.chunks, &w.files, w.light.seen());
     w.map.shown = (Some(w.clock.ticks), rooms);
 }
 

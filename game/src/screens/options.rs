@@ -65,7 +65,7 @@ const LEAVE_CONTROLLER: i32 = 12;
 const ENTER_EXTRA: i32 = 13;
 const EXTRA: i32 = 14;
 const LEAVE_EXTRA: i32 = 15;
-/// The Graphics page (Version 1's, the row under the game's list: graphics_page.rs).
+/// The Graphics page (Version 1's, its row under Brightness: graphics_page.rs).
 const ENTER_GRAPHICS: i32 = 16;
 const GRAPHICS: i32 = 17;
 const LEAVE_GRAPHICS: i32 = 18;
@@ -80,23 +80,50 @@ const WAIT_WORDS_Y: i32 = 92;
 /// The words' overlay layer: in front of the screen's fade (overlay layer 5), for the wait on the black after it.
 const WAIT_WORDS_LAYER: i32 = 4;
 
-/// The main options' entries.
+/// The main options' entries. Version 1's Graphics row (the Graphics page) directly under Brightness (the owner, Dec 12:
+/// "the graphics should be below the brightness"); the game's own rows after it in the game's order.
 const EXIT: i32 = 0;
 const BRIGHTNESS_ENTRY: i32 = 1;
-const CONTROLLER_ENTRY: i32 = 2;
-const SCREEN_POSITION_ENTRY: i32 = 3;
-const VIBRATION_ENTRY: i32 = 4;
-const AUTO_LOAD_ENTRY: i32 = 5;
-/// The game's Sound row (stereo or mono) is out (the owner, Dec 4: "the sound should be just normal, like how we play
-/// it"): the rows after it one up, the list one row shorter. `SOUND_ROW` is its place in the game's own list (its
-/// label, and its arrows from Vibration's on), passed over.
-const SOUND_ROW: i32 = 6;
-const MUSIC_VOLUME_ENTRY: i32 = 6;
-const EFFECTS_VOLUME_ENTRY: i32 = 7;
-/// Version 1's row under the game's list: the Graphics page.
-const GRAPHICS_ENTRY: i32 = 8;
-const MAIN_ENTRIES: i32 = 9;
-const GRAPHICS_LABEL: &[u8] = b"Graphics_&_Music";
+const GRAPHICS_ENTRY: i32 = 2;
+const CONTROLLER_ENTRY: i32 = 3;
+const SCREEN_POSITION_ENTRY: i32 = 4;
+/// The game's Vibration row, named Haptic, its values Haptic and Off (the owner, Dec 11: "vibration, which is called
+/// haptic, and below it haptic or off, that's it"): the game's own setting (`options.vibration`, 128 or 0) as before.
+const VIBRATION_ENTRY: i32 = 5;
+/// Set in under Haptic, the Remaster's own row for the controller's speaker, On or Off (the owner, Dec 11: "some people
+/// may want to play haptic without sound"; the World's `speaker_off`, kept in the settings file: settings.rs). Grey and
+/// still while Haptic is Off, as the Graphics page's rows set in under another (its Side under Performance).
+const SPEAKER_ENTRY: i32 = 6;
+const AUTO_LOAD_ENTRY: i32 = 7;
+/// The game's Sound row (stereo or mono, its own list's seventh) is out (the owner, Dec 4: "the sound should be just
+/// normal, like how we play it"). In its place under Auto Load, with the game's own label, the Remaster's Sound row
+/// (the owner, Dec 12: "options ... original sound, or ... the clear filter sounds"): Original, the default (the
+/// console's way of reading voices and streams between their samples; the World's `sound_original`, kept in the
+/// settings file: settings.rs, a file with no `sound` line included), or Clear (ours, Version 1.5's sound) with
+/// `sound=clear`. Without Original's data set the row stands at Clear. Which of the game's own entries a row shows:
+/// `game_row`.
+const SOUND_ENTRY: i32 = 8;
+const MUSIC_VOLUME_ENTRY: i32 = 9;
+const EFFECTS_VOLUME_ENTRY: i32 = 10;
+const MAIN_ENTRIES: i32 = 11;
+/// The main list's rows shown at once: the Graphics page's eight (its places and its way of moving: graphics_page.rs
+/// `places`, `first_in_view`, `draw_more`; the owner, Dec 12: "The spacing inside the graphic menu, make it the same
+/// inside the main option menu ... With how you go in and down").
+const MAIN_SHOWN: i32 = if MAIN_ENTRIES < graphics_page::LIST_SHOWN { MAIN_ENTRIES } else { graphics_page::LIST_SHOWN };
+/// The game's own Vibration entry (its list's fifth): where its setting arrows stand in the game's table.
+const GAME_VIBRATION: i32 = 4;
+/// The game's own main list: its first row's top and its rows' step (where its setting arrows' table stands).
+const GAME_LIST_TOP: i32 = 56;
+const GAME_LIST_STEP: i32 = 16;
+const GRAPHICS_LABEL: &[u8] = b"Graphics";
+/// The Haptic and Speaker rows' words (ours, in the game's font): the labels and Haptic's value On.
+const HAPTIC_LABEL: &[u8] = b"Haptic";
+const SPEAKER_LABEL: &[u8] = b"Speaker";
+/// The Sound row's values (ours, in the game's font).
+const CLEAR_LABEL: &[u8] = b"Clear";
+const ORIGINAL_LABEL: &[u8] = b"Original";
+/// A row set in under the one above it: its label this much further in (the Graphics page's `SUB_ROW_IN`).
+const SUB_ROW_IN: i32 = 12;
 
 /// The extra options' entries; 6 shown, 8 once an ending unlocked any.
 const WEAPON_CONTROL_ENTRY: i32 = 0;
@@ -200,8 +227,11 @@ const ICON: DrawKind = DrawKind(28);
 pub(crate) const SMALL_TEXT: DrawKind = DrawKind(29);
 const BACKGROUND: DrawKind = DrawKind(31);
 
-/// The highlight's width under each main and extra entry (the game's Sound row's, 75, out).
+/// The highlight's width under each main and extra entry: the game's own, by its rows (Exit, Brightness, Controller,
+/// Screen Position, Vibration, Auto Load, Music, Effects), and its Sound row's (the Remaster's Sound row under the
+/// game's label). Haptic, Speaker and Graphics are measured from their labels (`main_widths`).
 const MAIN_WIDTHS: [i32; 8] = [59, 169, 174, 156, 104, 112, 129, 112];
+const SOUND_WIDTH: i32 = 75;
 const EXTRA_WIDTHS: [i32; 8] = [157, 126, 135, 135, 157, 130, 112, 134];
 
 // ---- The frame's draws ----
@@ -560,7 +590,7 @@ pub(crate) fn pause_rows(w: &mut World, services: &mut Services<'_>) -> PauseAct
     action
 }
 
-/// The pause opens the Options on the Brightness screen or the Graphics & Music page (`row`): once the Options has set
+/// The pause opens the Options on the Brightness screen or the Graphics page (`row`): once the Options has set
 /// up (its first frame from play) it goes to that screen at once, and leaving it ends the Options for the game, which
 /// comes back to the pause.
 pub(crate) fn pause_trip(w: &mut World, row: i32) {
@@ -632,6 +662,7 @@ fn enter_main(w: &mut World, services: &mut Services<'_>) {
     let o = &mut w.options_screen;
     o.main_chosen = EXIT;
     o.main_before = 0;
+    o.main_first = 0;
     o.extra_chosen = 0;
     o.extra_before = 0;
     o.highlight_time = 0;
@@ -810,13 +841,16 @@ fn change_volume(w: &mut World, services: &mut Services<'_>, volume: i32) -> i32
 /// cursor, the chosen entry (leave, open a screen, change a setting); a shoulder button opens the extra options,
 /// cancel takes the cursor to exit.
 fn main_options(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
-    draw_main_entries(w, services);
+    draw_main_entries(w, services, links);
     draw_main_settings(w, services, links);
     draw_highlight_and_bullets(w, links, List::Main);
     draw_background(links);
     draw_options_picture(w, services);
-    draw_volume_bar(links, 0, w.options.music_volume);
-    draw_volume_bar(links, 1, w.options.effects_volume);
+    for (row, volume) in [(MUSIC_VOLUME_ENTRY, w.options.music_volume), (EFFECTS_VOLUME_ENTRY, w.options.effects_volume)] {
+        if let Some(y) = main_row_y(w, row) {
+            draw_volume_bar(links, y, volume);
+        }
+    }
     if w.states.steps[0] != MAIN {
         return;
     }
@@ -837,12 +871,14 @@ fn main_options(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
         let o = &mut w.options_screen;
         o.highlight_time = 0;
         o.main_chosen = (o.main_chosen + (MAIN_ENTRIES - 1)) % MAIN_ENTRIES;
+        w.options_screen.main_first = main_first_shown(w);
     }
     if repeated.any(Buttons::MOVE_DOWN) {
         menu_sound(w, services, SOUND_MOVE);
         let o = &mut w.options_screen;
         o.highlight_time = 0;
         o.main_chosen = (o.main_chosen + 1) % MAIN_ENTRIES;
+        w.options_screen.main_first = main_first_shown(w);
     }
     let either_way = pressed.any(Buttons::MOVE_RIGHT | Buttons::MOVE_LEFT);
     let (enter, cancel) = (enter(w), cancel(w));
@@ -883,10 +919,26 @@ fn main_options(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
                 w.options.vibration = ((w.options.vibration == 0) as u8) << 7;
             }
         }
+        SPEAKER_ENTRY => {
+            // (The Move sound with Haptic Off too, the row still: the Graphics page's rows that do not act now.)
+            if either_way {
+                menu_sound(w, services, SOUND_MOVE);
+                if haptic_on(w) {
+                    w.speaker_off = !w.speaker_off;
+                }
+            }
+        }
         AUTO_LOAD_ENTRY => {
             if either_way {
                 menu_sound(w, services, SOUND_MOVE);
                 w.options.auto_load = !w.options.auto_load;
+            }
+        }
+        SOUND_ENTRY => {
+            // (Without Original's data set, Clear plays and the row stands: sound::original::give_set.)
+            if either_way && crate::sound::original::can_play(w) {
+                menu_sound(w, services, SOUND_MOVE);
+                w.sound_original = !w.sound_original;
             }
         }
         MUSIC_VOLUME_ENTRY => {
@@ -932,6 +984,7 @@ fn main_options(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
         menu_sound(w, services, SOUND_CANCEL);
         w.options_screen.highlight_time = 0;
         w.options_screen.main_chosen = EXIT;
+        w.options_screen.main_first = main_first_shown(w);
     }
 }
 
@@ -944,9 +997,10 @@ fn draw_options_picture(w: &mut World, services: &mut Services<'_>) {
 }
 
 /// A volume bar of 16 notches, one per 8 of the volume: lit below it, dark above, a grey by its last 8 at it; each a
-/// lighter frame and its face a pixel in. On the music's row; `row` 1 puts it on the effects' line.
-fn draw_volume_bar(links: &mut Links, row: i32, volume: u8) {
-    let row = (MUSIC_VOLUME_ENTRY + row) * 16 - 56;
+/// lighter frame and its face a pixel in. On the line whose top is `y` on the screen (its row's).
+fn draw_volume_bar(links: &mut Links, y: i32, volume: u8) {
+    // (From the screen's centre.)
+    let row = y - 112;
     let level = volume as i32 / VOLUME_STEP;
     let level_grey = (volume as i32 & 7) * 12 + 64;
     for i in 0..NOTCHES {
@@ -991,9 +1045,63 @@ fn draw_entries(
     }
 }
 
-/// The game's own main list's entry shown on main row `row`: its Sound row passed over.
-fn game_row(row: i32) -> i32 {
-    if row < SOUND_ROW { row } else { row + 1 }
+/// The game's own main list's entry shown on main row `row` (none: ours, the Graphics and Speaker rows): Exit and
+/// Brightness as the game's, Controller to Haptic a row under, Auto Load to the effects' volume two (the Sound row on
+/// the game's Sound entry, its label).
+fn game_row(row: i32) -> Option<i32> {
+    match row {
+        GRAPHICS_ENTRY | SPEAKER_ENTRY => None,
+        _ if row < GRAPHICS_ENTRY => Some(row),
+        _ if row < SPEAKER_ENTRY => Some(row - 1),
+        _ => Some(row - 2),
+    }
+}
+
+/// The main list's first row shown: the Graphics page's rule (`graphics_page::first_in_view`), from where it stood
+/// (`main_first`, kept as the chosen row moves: `main_options`).
+pub(super) fn main_first_shown(w: &World) -> i32 {
+    let o = &w.options_screen;
+    graphics_page::first_in_view(o.main_first, o.main_chosen, MAIN_ENTRIES)
+}
+
+/// Main row `row`'s top on the screen while it is shown: at the Graphics page's places (`graphics_page::places`: from
+/// play all 16 higher over the hint line), a row a step from the first shown.
+pub(super) fn main_row_y(w: &World, row: i32) -> Option<i32> {
+    let ((_, first_y, step), _) = graphics_page::places(w);
+    let top = main_first_shown(w);
+    (top..top + MAIN_SHOWN).contains(&row).then_some(first_y + (row - top) * step)
+}
+
+/// The label of main row `row`: the game's own entry (Vibration named Haptic), or ours (Graphics, Speaker).
+fn main_label(w: &World, row: i32) -> Vec<u8> {
+    match row {
+        GRAPHICS_ENTRY => GRAPHICS_LABEL.to_vec(),
+        SPEAKER_ENTRY => SPEAKER_LABEL.to_vec(),
+        _ => match game_row(row) {
+            Some(GAME_VIBRATION) => HAPTIC_LABEL.to_vec(),
+            entry => nth(&w.data.options.main_entries, entry.unwrap_or(row)),
+        },
+    }
+}
+
+/// Haptic is on (the game's own vibration setting).
+fn haptic_on(w: &World) -> bool {
+    w.options.vibration != 0
+}
+
+/// A row's text colour: white, or (the Speaker row while Haptic is Off) the Graphics page's grey of a row that does
+/// not act now.
+fn row_colour(w: &World, row: i32) -> i32 {
+    if row == SPEAKER_ENTRY && !haptic_on(w) { text::HALF_WHITE } else { WHITE }
+}
+
+/// The underline's length under each main row: the game's own, Haptic, Speaker and Graphics to their labels' end as
+/// Version 1's Graphics row (Extra Options' 157 for "Weapon Control").
+fn main_widths(w: &World) -> [i32; MAIN_ENTRIES as usize] {
+    let past = 157 - brightness_rows::width(w, b"Weapon_Control");
+    let own = |label: &[u8], inset: i32| inset + brightness_rows::width(w, label) + past;
+    let m = MAIN_WIDTHS;
+    [m[0], m[1], own(GRAPHICS_LABEL, 0), m[2], m[3], own(HAPTIC_LABEL, 0), own(SPEAKER_LABEL, SUB_ROW_IN), m[5], SOUND_WIDTH, m[6], m[7]]
 }
 
 fn draw_extra_entries(w: &mut World, services: &mut Services<'_>) {
@@ -1002,13 +1110,27 @@ fn draw_extra_entries(w: &mut World, services: &mut Services<'_>) {
     draw_entries(w, services, (&data.options.extra_heading, 86), &data.options.extra_entries, (count, |i| i), 64);
 }
 
-fn draw_main_entries(w: &mut World, services: &mut Services<'_>) {
+/// The main list: the game's heading and the rows shown, Vibration named Haptic, the Speaker row set in under it (grey
+/// while Haptic is Off), Version 1's Graphics row under Brightness, in the game's font, at the Graphics page's places;
+/// the arrows that say the list goes on above or below, as that page's.
+fn draw_main_entries(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
     let data = w.data.clone();
-    draw_entries(w, services, (&data.options.main_heading, 121), &data.options.main_entries, (GRAPHICS_ENTRY, game_row), 56);
-    // Version 1's row, in the game's font and white under the game's own.
-    text::set_string_position(w, 64, 56 + GRAPHICS_ENTRY * 16);
+    let ((heading, first_y, step), _) = graphics_page::places(w);
+    text::set_string_colour(w, WHITE);
+    text::set_string_position(w, 121, heading);
     text::set_string_layer(w, TEXT_LAYER);
-    draw_string(w, services, GRAPHICS_LABEL, STRING_GLYPHS);
+    draw_string(w, services, &data.options.main_heading, STRING_GLYPHS);
+    for row in 0..MAIN_ENTRIES {
+        let Some(y) = main_row_y(w, row) else { continue };
+        let label = main_label(w, row);
+        let x = if row == SPEAKER_ENTRY { 64 + SUB_ROW_IN } else { 64 };
+        text::set_string_colour(w, row_colour(w, row));
+        text::set_string_position(w, x, y);
+        text::set_string_layer(w, TEXT_LAYER);
+        draw_string(w, services, &label, STRING_GLYPHS);
+    }
+    text::set_string_colour(w, WHITE);
+    graphics_page::draw_more(w, links, (first_y, step), main_first_shown(w), MAIN_ENTRIES);
 }
 
 /// Which list's underline and bullets.
@@ -1024,22 +1146,21 @@ enum List {
 fn draw_highlight_and_bullets(w: &mut World, links: &mut Links, list: List) {
     let graphics_widths;
     let main_widths;
-    // The entries' step: 16 (the game's; the Graphics page's the same). The Graphics page shows some of its rows, from
-    // `first` on (its list moves with the chosen row): a row's bullet and line by its place among those shown.
-    let ((_, graphics_first, graphics_step), _) = graphics_page::places(w);
-    let step = if list == List::Graphics { graphics_step } else { 16 };
-    let first = if list == List::Graphics { graphics_page::first_shown(w) } else { 0 };
-    let (top, count, widths): (i32, i32, &[i32]) = match list {
+    // The entries' step: 16 (the game's; the Graphics page's the same). The main list and the Graphics page stand at
+    // that page's places and show some of their rows, from `first` on (the list moves with the chosen row): a row's
+    // bullet and line by its place among those shown.
+    let ((_, first_y, step), _) = graphics_page::places(w);
+    let moving = list != List::Extra;
+    let step = if moving { step } else { 16 };
+    let (top, count, widths, first): (i32, i32, &[i32], i32) = match list {
         List::Main => {
-            // The Graphics row's underline: its label's end, as Version 1's.
-            let past = 157 - brightness_rows::width(w, b"Weapon_Control");
-            main_widths = [MAIN_WIDTHS.as_slice(), &[brightness_rows::width(w, GRAPHICS_LABEL) + past]].concat();
-            (-58, MAIN_ENTRIES, &main_widths)
+            main_widths = self::main_widths(w);
+            (first_y - 114, MAIN_SHOWN, &main_widths, main_first_shown(w))
         }
-        List::Extra => (-50, w.options_screen.extra_entries, &EXTRA_WIDTHS),
+        List::Extra => (-50, w.options_screen.extra_entries, &EXTRA_WIDTHS, 0),
         List::Graphics => {
             graphics_widths = graphics_page::line_widths(w);
-            (graphics_first - 114, graphics_page::SHOWN, &graphics_widths)
+            (first_y - 114, graphics_page::SHOWN, &graphics_widths, graphics_page::first_shown(w))
         }
     };
     let o = &mut w.options_screen;
@@ -1050,7 +1171,7 @@ fn draw_highlight_and_bullets(w: &mut World, links: &mut Links, list: List) {
     };
     if o.highlight_time == 0 {
         // (The row before one the page no longer shows, a round from its first row to its last: from the nearest shown.)
-        let place = |entry: i32| if list == List::Graphics { (entry - first).clamp(0, count - 1) } else { entry };
+        let place = |entry: i32| if moving { (entry - first).clamp(0, count - 1) } else { entry };
         let end = |entry: i32| Point {
             x: usize::try_from(entry).ok().and_then(|e| widths.get(e)).map_or(0, |&wd| wd) - 121,
             y: (place(entry) as u16 as i32) * step + top,
@@ -1096,17 +1217,19 @@ fn draw_background(links: &mut Links) {
     }
 }
 
-/// The chosen entry's two flashing arrows, and the frame of the one the stick holds; `dy` lower on the screen.
-fn draw_setting_arrows(w: &World, links: &mut Links, (arrows, frames): (&[[i16; 6]], &[[i16; 6]]), chosen: i32, dy: i32) {
+/// The chosen entry's two flashing arrows, and the frame of the one the stick holds; `dy` lower on the screen, each
+/// `out` further out (a value wider than the game's own: Haptic's).
+fn draw_setting_arrows(w: &World, links: &mut Links, (arrows, frames): (&[[i16; 6]], &[[i16; 6]]), chosen: i32, (dy, out): (i32, i32)) {
     let (held, _, _, _) = pad(w);
-    for i in 0..2 {
-        draw_arrow_moved(w, links, arrows, chosen * 2 + i, true, dy);
+    let (left, right) = (Point { x: -out, y: dy }, Point { x: out, y: dy });
+    for (i, d) in [(0, left), (1, right)] {
+        draw_arrow_moved(w, links, arrows, chosen * 2 + i, true, d);
     }
     if held.any(Buttons::MOVE_LEFT) {
-        draw_arrow_moved(w, links, frames, chosen << 1, false, dy);
+        draw_arrow_moved(w, links, frames, chosen << 1, false, left);
     }
     if held.any(Buttons::MOVE_RIGHT) {
-        draw_arrow_moved(w, links, frames, (chosen << 1) + 1, false, dy);
+        draw_arrow_moved(w, links, frames, (chosen << 1) + 1, false, right);
     }
 }
 
@@ -1123,7 +1246,7 @@ fn draw_extra_settings(w: &mut World, services: &mut Services<'_>, links: &mut L
     text::set_string_colour(w, WHITE);
     let chosen = w.options_screen.extra_chosen;
     if (chosen as u32) < EXTRA_ENTRIES as u32 {
-        draw_setting_arrows(w, links, (&data.arrows.extra, &data.arrows.extra_frames), chosen, 0);
+        draw_setting_arrows(w, links, (&data.arrows.extra, &data.arrows.extra_frames), chosen, (0, 0));
     }
     for j in 0..w.options_screen.extra_entries {
         let y = 64 + 16 * j;
@@ -1154,23 +1277,51 @@ fn draw_extra_settings(w: &mut World, services: &mut Services<'_>, links: &mut L
     }
 }
 
-/// The main options' settings (vibration, autoload), and the arrows of the chosen one from vibration on (the game's
-/// own, a row up past its Sound row).
+/// The main options' settings (Haptic, Speaker, autoload, Sound) on their rows where shown, and the arrows of the chosen
+/// one from Haptic on (the game's own, moved from the game's row to the chosen one's place; the Speaker row's
+/// Haptic's).
 fn draw_main_settings(w: &mut World, services: &mut Services<'_>, links: &mut Links) {
     let data = w.data.clone();
     let texts = &data.options.main_settings;
     text::set_string_colour(w, WHITE);
     let chosen = w.options_screen.main_chosen;
-    if (VIBRATION_ENTRY..GRAPHICS_ENTRY).contains(&chosen) {
-        let dy = (chosen - game_row(chosen)) * 16;
-        draw_setting_arrows(w, links, (&data.arrows.main, &data.arrows.main_frames), game_row(chosen) - VIBRATION_ENTRY, dy);
+    let y_of = |row: i32| main_row_y(w, row).unwrap_or(GAME_LIST_TOP + row * GAME_LIST_STEP);
+    // On and Off where the game puts them; Haptic's On centred where they are, its arrows as far out as it is wider
+    // than Off.
+    let on_off = |row: i32, on: bool| (if on { 216 } else { 214 }, y_of(row), nth(texts, (!on) as i32));
+    let off_width = brightness_rows::width(w, &nth(texts, 1));
+    let haptic_width = brightness_rows::width(w, HAPTIC_LABEL);
+    let wider = if haptic_on(w) { (haptic_width - off_width + 1) / 2 } else { 0 };
+    if let Some(y) = main_row_y(w, chosen).filter(|_| (VIBRATION_ENTRY..MAIN_ENTRIES).contains(&chosen)) {
+        let entry = game_row(chosen).unwrap_or(GAME_VIBRATION);
+        let out = if chosen == VIBRATION_ENTRY { wider.max(0) } else { 0 };
+        let dy = y - (GAME_LIST_TOP + entry * GAME_LIST_STEP);
+        draw_setting_arrows(w, links, (&data.arrows.main, &data.arrows.main_frames), entry - GAME_VIBRATION, (dy, out));
     }
-    let on = w.options.vibration != 0;
-    text::set_string_position(w, if on { 216 } else { 214 }, 120);
-    draw_string(w, services, &nth(texts, (!on) as i32), SETTING_GLYPHS);
-    let on = w.options.auto_load;
-    text::set_string_position(w, if on { 216 } else { 214 }, 136);
-    draw_string(w, services, &nth(texts, (!on) as i32), SETTING_GLYPHS);
+    let haptic = if haptic_on(w) {
+        (214 + off_width / 2 - haptic_width / 2, y_of(VIBRATION_ENTRY), HAPTIC_LABEL.to_vec())
+    } else {
+        on_off(VIBRATION_ENTRY, false)
+    };
+    // Clear or Original centred where the game centred its Stereo (at 206).
+    let sound_label = if w.sound_original { ORIGINAL_LABEL } else { CLEAR_LABEL };
+    let centre = 206 + brightness_rows::width(w, &nth(texts, 2)) / 2;
+    let sound = (centre - brightness_rows::width(w, sound_label) / 2, y_of(SOUND_ENTRY), sound_label.to_vec());
+    let rows = [
+        (VIBRATION_ENTRY, haptic),
+        (SPEAKER_ENTRY, on_off(SPEAKER_ENTRY, !w.speaker_off)),
+        (AUTO_LOAD_ENTRY, on_off(AUTO_LOAD_ENTRY, w.options.auto_load)),
+        (SOUND_ENTRY, sound),
+    ];
+    for (row, (x, y, s)) in rows {
+        if main_row_y(w, row).is_none() {
+            continue;
+        }
+        text::set_string_colour(w, row_colour(w, row));
+        text::set_string_position(w, x, y);
+        draw_string(w, services, &s, SETTING_GLYPHS);
+    }
+    text::set_string_colour(w, WHITE);
 }
 
 // ---- The screen position ----
@@ -1472,13 +1623,13 @@ fn draw_highlight(links: &mut Links, line: [Point; 2]) {
 /// Arrow `i` of `table`: flashing (blue, the tip and the base turning cyan in turn over 128 frames of the game
 /// state's time) or steady cyan.
 fn draw_arrow(w: &World, links: &mut Links, table: &[[i16; 6]], i: i32, flashing: bool) {
-    draw_arrow_moved(w, links, table, i, flashing, 0);
+    draw_arrow_moved(w, links, table, i, flashing, Point::default());
 }
 
-/// `draw_arrow`, `dy` lower on the screen.
-fn draw_arrow_moved(w: &World, links: &mut Links, table: &[[i16; 6]], i: i32, flashing: bool, dy: i32) {
+/// `draw_arrow`, moved by `d` on the screen.
+fn draw_arrow_moved(w: &World, links: &mut Links, table: &[[i16; 6]], i: i32, flashing: bool, d: Point) {
     let Some(t) = usize::try_from(i).ok().and_then(|i| table.get(i)) else { return };
-    let corners = [0, 1, 2].map(|k| Point { x: t[2 * k] as i32, y: t[2 * k + 1] as i32 + dy });
+    let corners = [0, 1, 2].map(|k| Point { x: t[2 * k] as i32 + d.x, y: t[2 * k + 1] as i32 + d.y });
     draw_arrow_at(w, links, corners, flashing);
 }
 
@@ -1791,7 +1942,8 @@ mod tests {
         });
     }
 
-    /// Each main row's change and its sound: the cursor (1305) with wrap, vibration, autoload, the volumes in steps of
+    /// Each main row's change and its sound: the cursor (1305) with wrap, Haptic (the game's vibration), the Speaker
+    /// (only while Haptic is on: with Haptic Off the Move sound and the row still), autoload, the volumes in steps of
     /// 8 (and an error at the end, 1304), the effects' row leaving the music at its own volume (the original's bug
     /// fixed), cancel (1306) taking the cursor to Exit.
     #[test]
@@ -1800,7 +1952,7 @@ mod tests {
             let mut w = world(services);
             until(&mut w, services, at_main);
             assert_eq!(press(&mut w, services, Buttons::UP), Some(SOUND_MOVE));
-            assert_eq!(w.options_screen.main_chosen, GRAPHICS_ENTRY, "up from Exit wraps to the last row (Version 1's Graphics)");
+            assert_eq!(w.options_screen.main_chosen, EFFECTS_VOLUME_ENTRY, "up from Exit wraps to the last row (SE Volume)");
             assert_eq!(press(&mut w, services, Buttons::DOWN), Some(SOUND_MOVE));
             assert_eq!(w.options_screen.main_chosen, EXIT, "down from the last row wraps to Exit");
             for _ in 0..VIBRATION_ENTRY {
@@ -1809,12 +1961,37 @@ mod tests {
             assert_eq!(w.options_screen.main_chosen, VIBRATION_ENTRY);
             assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
             assert_eq!(w.options.vibration, 0);
-            assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
-            assert_eq!(w.options.vibration, 128);
 
             press(&mut w, services, Buttons::DOWN);
+            assert_eq!(w.options_screen.main_chosen, SPEAKER_ENTRY);
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
+            assert!(!w.speaker_off, "Haptic Off: the Speaker row still");
+            press(&mut w, services, Buttons::UP);
+            assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
+            assert_eq!(w.options.vibration, 128, "Haptic on is the game's vibration on");
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
+            assert!(w.speaker_off, "Haptic on: the Speaker Off");
+            assert_eq!(w.options.vibration, 128, "the game's own setting untouched");
+            assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
+            assert!(!w.speaker_off);
+
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(w.options_screen.main_chosen, AUTO_LOAD_ENTRY);
             assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
             assert!(w.options.auto_load);
+
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(w.options_screen.main_chosen, SOUND_ENTRY);
+            let original = w.sound_original;
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), None, "without Original's data set the row stands (Clear plays)");
+            assert_eq!(w.sound_original, original);
+            w.sound.original_set = Some(Default::default());
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
+            assert_eq!(w.sound_original, !original, "the Sound row: Clear or Original");
+            assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
+            assert_eq!(w.sound_original, original);
+            assert!(!w.options.mono, "the game's own mono untouched");
 
             press(&mut w, services, Buttons::DOWN);
             assert_eq!(w.options_screen.main_chosen, MUSIC_VOLUME_ENTRY);
@@ -1845,28 +2022,33 @@ mod tests {
         });
     }
 
-    /// The Sound row out (the owner, Dec 4: the game always plays stereo): nine rows, the two volumes and Graphics &
-    /// Music one row up; the row after Auto Load is BGM Volume, the cursor goes round nine rows, nothing asks for mono.
+    /// The game's Sound row out (the owner, Dec 4: the game always plays stereo), the Speaker row in under Haptic (Dec
+    /// 11), the Remaster's Sound row in the game's Sound row's place and Graphics under Brightness (Dec 12): eleven rows;
+    /// the row after Auto Load is Sound (Clear or Original, never the game's mono), then BGM Volume and SE Volume, the
+    /// last; the cursor goes round eleven rows.
     #[test]
-    fn the_sound_row_is_out() {
+    fn the_sound_row_is_ours() {
         services_and(|services| {
             let mut w = world(services);
             until(&mut w, services, at_main);
-            for _ in 0..6 {
+            for _ in 0..8 {
                 press(&mut w, services, Buttons::DOWN);
             }
-            assert_eq!(w.options_screen.main_chosen, 6);
+            assert_eq!(w.options_screen.main_chosen, 8);
+            w.sound.original_set = Some(Default::default());
+            let original = w.sound_original;
             assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
-            assert_eq!((w.options.music_volume, w.options.mono), (120, false), "the row after Auto Load: BGM Volume");
+            assert_eq!((w.sound_original, w.options.mono, w.options.music_volume), (!original, false, 128), "the row after Auto Load: Sound");
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
+            assert_eq!((w.options.music_volume, w.options.mono), (120, false), "then BGM Volume");
             press(&mut w, services, Buttons::DOWN);
             assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
             assert_eq!(w.options.effects_volume, 120, "then SE Volume");
-            for _ in 0..2 {
-                press(&mut w, services, Buttons::DOWN);
-            }
-            assert_eq!(w.options_screen.main_chosen, EXIT, "nine rows: round to Exit");
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(w.options_screen.main_chosen, EXIT, "eleven rows: round to Exit");
             assert_eq!(press(&mut w, services, Buttons::UP), Some(SOUND_MOVE));
-            assert_eq!(w.options_screen.main_chosen, 8, "up from Exit: Graphics & Music, the ninth");
+            assert_eq!(w.options_screen.main_chosen, 10, "up from Exit: SE Volume, the eleventh");
             assert!(!w.options.mono);
         });
     }
@@ -1968,7 +2150,7 @@ mod tests {
         });
     }
 
-    /// The Graphics page (Version 1's, the 10th row): enter (1307) opens it through the fade; Original sets Resolution
+    /// The Graphics page (Version 1's, the 3rd row, under Brightness): enter (1307) opens it through the fade; Original sets Resolution
     /// Look steps to Original (its rows) and Native (his); Resolution steps from Native through the levels below the screen;
     /// Screen Scale acts once below native; cancel (1306) goes back to the list on its Graphics row, the settings kept.
     #[test]
@@ -1977,8 +2159,9 @@ mod tests {
             let mut w = world(services);
             w.screen_lines = 720;
             until(&mut w, services, at_main);
-            press(&mut w, services, Buttons::UP);
-            assert_eq!(w.options_screen.main_chosen, GRAPHICS_ENTRY);
+            press(&mut w, services, Buttons::DOWN);
+            press(&mut w, services, Buttons::DOWN);
+            assert_eq!(w.options_screen.main_chosen, GRAPHICS_ENTRY, "two Downs from Exit: Brightness, then Graphics");
             assert_eq!(press(&mut w, services, Buttons::SOUTH), Some(SOUND_CONFIRM));
             until(&mut w, services, |w| w.states.steps[0] == GRAPHICS && w.options_screen.highlight_time == HIGHLIGHT_FRAMES);
             // Look (the first row): a game started with no settings is Native; Right to Original, Left back to Native.
@@ -2057,7 +2240,7 @@ mod tests {
             assert_eq!(w.picture.steady, engine::picture::Steady::Off);
             // Effects: its three values, round. Color Look: its three values, round.
             up(&mut w, services);
-            assert_eq!(w.options_screen.graphics_chosen, 7, "up from Steady 3D to Effects");
+            assert_eq!(w.options_screen.graphics_chosen, 8, "up from Steady 3D to Effects");
             assert_eq!(press(&mut w, services, Buttons::LEFT), Some(SOUND_MOVE));
             assert_eq!(w.picture.effects, engine::picture::Effects::Dither, "Native's Original Fine (the owner's default, Nov 26), then Original Dither");
             assert_eq!(w.picture.look(), None, "Custom");
@@ -2072,21 +2255,30 @@ mod tests {
             assert_eq!(w.picture.effects, engine::picture::Effects::Fine);
             // Smooth (set in under Color Look): Native's On; Off reads Custom; On again.
             up(&mut w, services);
-            assert_eq!(w.options_screen.graphics_chosen, 6, "up from Effects to Smooth");
+            assert_eq!(w.options_screen.graphics_chosen, 7, "up from Effects to Smooth");
             assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
             assert_eq!((w.picture.smooth, w.picture.look()), (false, None), "Smooth Off: Custom");
             press(&mut w, services, Buttons::LEFT);
             assert_eq!((w.picture.smooth, w.picture.look()), (true, Some(Look::Native)));
             up(&mut w, services);
-            assert_eq!(w.options_screen.graphics_chosen, 5, "up from Smooth to Color Look");
+            assert_eq!(w.options_screen.graphics_chosen, 6, "up from Smooth to Color Look");
             assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
             assert_eq!(w.picture.color_look(), engine::picture::ColorLook::OriginalDither, "Color Look: Original Dither");
             press(&mut w, services, Buttons::RIGHT);
             assert_eq!(w.picture.color_look(), engine::picture::ColorLook::Full, "Full Color");
             press(&mut w, services, Buttons::RIGHT);
             assert!(w.picture.jitter.on, "and Jitter again");
+            // Widescreen (the owner, Dec 11: directly under Resolution): its three values, round.
             up(&mut w, services);
-            assert_eq!(w.options_screen.graphics_chosen, 4, "up from Color Look to Resolution");
+            assert_eq!(w.options_screen.graphics_chosen, 5, "up from Color Look to Widescreen");
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
+            assert_eq!(w.picture.widescreen, engine::picture::Widescreen::On, "Widescreen: Off, then On");
+            assert_eq!(press(&mut w, services, Buttons::RIGHT), Some(SOUND_MOVE));
+            assert_eq!(w.picture.widescreen, engine::picture::Widescreen::ZoomMovies, "then Zoom Movies");
+            press(&mut w, services, Buttons::RIGHT);
+            assert_eq!(w.picture.widescreen, engine::picture::Widescreen::Off, "and round to Off");
+            up(&mut w, services);
+            assert_eq!(w.options_screen.graphics_chosen, 4, "up from Widescreen to Resolution");
             press(&mut w, services, Buttons::RIGHT);
             assert_eq!(w.picture.resolution, engine::picture::Resolution::Times(1));
             for _ in 0..graphics_page::ROWS.len() - 2 {
@@ -2114,7 +2306,8 @@ mod tests {
                 press(w, services, Buttons::SOUTH);
                 until(w, services, |w| w.states.steps[0] == GRAPHICS && w.options_screen.highlight_time == HIGHLIGHT_FRAMES);
             };
-            press(&mut w, services, Buttons::UP);
+            press(&mut w, services, Buttons::DOWN);
+            press(&mut w, services, Buttons::DOWN);
             assert_eq!(w.options_screen.main_chosen, GRAPHICS_ENTRY);
             open(&mut w, services);
             // Up from the first row: the last row chosen, the list on its last eight.
@@ -2498,8 +2691,9 @@ mod tests {
             until(&mut w, services, at_main);
             assert_eq!(w.options_screen.main_chosen, BRIGHTNESS_ENTRY);
 
-            press(&mut w, services, Buttons::DOWN);
-            press(&mut w, services, Buttons::DOWN);
+            for _ in BRIGHTNESS_ENTRY..SCREEN_POSITION_ENTRY {
+                press(&mut w, services, Buttons::DOWN);
+            }
             assert_eq!(press(&mut w, services, Buttons::SOUTH), Some(SOUND_CONFIRM));
             until(&mut w, services, |w| w.states.steps[0] == SCREEN_POSITION && w.states.steps[1] == 2);
             for _ in 0..12 {
@@ -2545,8 +2739,9 @@ mod tests {
         services_and(|services| {
             let mut w = world(services);
             until(&mut w, services, at_main);
-            press(&mut w, services, Buttons::DOWN);
-            press(&mut w, services, Buttons::DOWN);
+            for _ in 0..CONTROLLER_ENTRY {
+                press(&mut w, services, Buttons::DOWN);
+            }
             press(&mut w, services, Buttons::SOUTH);
             until(&mut w, services, |w| w.states.steps[0] == CONTROLLER_BUTTONS);
             crate::sound::requests::take_made(&mut w);
@@ -2697,7 +2892,7 @@ mod tests {
         w
     }
 
-    /// The pause's Graphics & Music page left with the option button (a player who gave the Option action a button): the
+    /// The pause's Graphics page left with the option button (a player who gave the Option action a button): the
     /// trip from the pause ends as cancel ends it, back in the pause on the row that opened it. (It went on to play with
     /// the trip still set: the next Options from play opened on this page and ended in the pause.) The Options opened
     /// from play after it come up on their list.
@@ -2720,7 +2915,7 @@ mod tests {
         });
     }
 
-    /// Show the game on the pause's Graphics & Music page, left while the window makes programs (third review, Dec 2):
+    /// Show the game on the pause's Graphics page, left while the window makes programs (third review, Dec 2):
     /// the page's wait is the page still (`show_game` `page_of`), so the game stays shown through the wait, its band
     /// until the words come, the words then alone over it, and through the fade out to the pause, as when nothing is
     /// being made. (The wait's step was no page of Show the game's: the game dropped out on the press, the whole page
@@ -3086,6 +3281,151 @@ mod tests {
                     until(&mut w, services, |w| w.options_screen.highlight_time == HIGHLIGHT_FRAMES);
                 }
                 assert!(above > 0 && below > 0);
+            }
+        });
+    }
+
+    /// The main list's order (the owner, Dec 12: "the graphics should be below the brightness"): Exit, Brightness, then
+    /// Graphics, then the game's own rows in the game's order with ours set among them (Haptic for its Vibration, the
+    /// Speaker under it, the Sound row in its Sound's place), SE Volume last.
+    #[test]
+    fn graphics_under_brightness() {
+        services_and(|services| {
+            let mut w = world(services);
+            // The game's nine entries, each its own word.
+            std::sync::Arc::make_mut(&mut w.data).options.main_entries = (0..9u8).map(|i| vec![b'R', b'A' + i]).collect();
+            let game = &w.data.options.main_entries;
+            let want: Vec<Vec<u8>> = vec![
+                nth(game, 0),
+                nth(game, 1),
+                GRAPHICS_LABEL.to_vec(),
+                nth(game, 2),
+                nth(game, 3),
+                HAPTIC_LABEL.to_vec(),
+                SPEAKER_LABEL.to_vec(),
+                nth(game, 5),
+                nth(game, 6),
+                nth(game, 7),
+                nth(game, 8),
+            ];
+            let have: Vec<Vec<u8>> = (0..MAIN_ENTRIES).map(|row| main_label(&w, row)).collect();
+            assert_eq!(have, want);
+            assert_eq!((BRIGHTNESS_ENTRY + 1, MAIN_ENTRIES - 1), (GRAPHICS_ENTRY, EFFECTS_VOLUME_ENTRY));
+        });
+    }
+
+    /// The main list as the Graphics page's own list (the owner, Dec 12: "The spacing inside the graphic menu, make it the
+    /// same inside the main option menu ... With how you go in and down"), from the title and from play (all 16 higher
+    /// over the hint line): that page's places, eight rows shown 16 apart, a bullet each, the underline under the chosen
+    /// one, its setting and volume bar on its line; Down and Up through the whole list and round, the list moving the
+    /// least that keeps the chosen row shown; that page's arrows over the list while rows are above, under it while rows
+    /// are below; nothing of the list past the screen's bottom or, from play, on the hint line.
+    #[test]
+    fn the_main_list_moves_as_the_graphics_page() {
+        services_and(|services| {
+            for from_play in [false, true] {
+                let mut w = if from_play { world_from_play(services) } else { world(services) };
+                w.text.widths = crate::text::tests::WIDTHS.to_vec();
+                w.text.font = Some(engine::draw2d::TexId(99));
+                std::sync::Arc::make_mut(&mut w.data).options.main_entries = (0..9u8).map(|i| vec![b'R', b'A' + i]).collect();
+                until(&mut w, services, at_main);
+                until(&mut w, services, |w| w.options_screen.highlight_time == HIGHLIGHT_FRAMES);
+                let ((heading, first_y, step), _) = graphics_page::places(&w);
+                assert_eq!((heading, first_y, step), if from_play { (4, 48, 16) } else { (20, 64, 16) }, "the Graphics page's places");
+                let (n, shown) = (MAIN_ENTRIES, MAIN_SHOWN);
+                assert_eq!(shown, graphics_page::SHOWN, "as many shown as on the Graphics page");
+                let bottom = if from_play { show_game::HINT_Y } else { 224 };
+                let last_y = first_y + (shown - 1) * step;
+                let mut top = 0;
+                let (mut above, mut below) = (0, 0);
+                for moves in 0..2 * n + 4 {
+                    let chosen = w.options_screen.main_chosen;
+                    top = top.min(chosen).max(chosen + 1 - shown);
+                    assert_eq!(main_first_shown(&w), top, "row {chosen} chosen");
+                    assert_eq!(main_row_y(&w, chosen), Some(first_y + (chosen - top) * step), "the chosen row in view");
+                    frame(&mut w, services, Buttons::NONE);
+                    let ys = |d: &Draw| match d.shape {
+                        Shape::Picture { dst, .. } => (dst.iter().map(|p| p.y).min().unwrap(), dst.iter().map(|p| p.y).max().unwrap()),
+                        Shape::Shaded { corners: Corners::Three(c), .. } => (c.iter().map(|p| p.y).min().unwrap(), c.iter().map(|p| p.y).max().unwrap()),
+                        Shape::Shaded { corners: Corners::Four(c), .. } | Shape::Flat { corners: Corners::Four(c), .. } => (c.iter().map(|p| p.y).min().unwrap(), c.iter().map(|p| p.y).max().unwrap()),
+                        ref s => panic!("{s:?}"),
+                    };
+                    // The rows' text: eight lines of it from the first row's place, 16 apart; the heading over them, the
+                    // hint line (from play) under them, nothing else.
+                    let text = draws_of(services, crate::fade::kinds::TEXT);
+                    let mut tops: Vec<i32> = text.iter().map(ys).filter(|&(y0, _)| y0 >= first_y && y0 < last_y + step).map(|(y0, _)| y0).collect();
+                    tops.sort();
+                    tops.dedup();
+                    assert_eq!(tops, (0..shown).map(|i| first_y + i * step).collect::<Vec<_>>(), "row {chosen}, the list from {top}");
+                    assert!(text.iter().map(ys).all(|(y0, y1)| y1 < first_y || (y0 >= first_y && y1 <= last_y + step) || (from_play && y0 >= bottom)));
+                    assert_eq!(draws_of(services, BULLET).len() as i32, 4 * shown, "a bullet a row shown");
+                    let line = draws_of(services, HIGHLIGHT).iter().map(ys).find(|&(y0, y1)| y1 - y0 == 1).expect("the underline");
+                    assert_eq!(line.0, first_y + (chosen - top) * step + 14, "row {chosen}, the list from {top}");
+                    for kind in [BULLET, HIGHLIGHT, VOLUME_BAR, ARROW] {
+                        assert!(draws_of(services, kind).iter().map(ys).all(|(_, y1)| y1 < bottom), "{kind:?} clear of the bottom");
+                    }
+                    // The volume bars: one on each volume row shown, on its line.
+                    let bars: Vec<i32> = draws_of(services, VOLUME_BAR).iter().map(|d| ys(d).0).collect();
+                    for row in [MUSIC_VOLUME_ENTRY, EFFECTS_VOLUME_ENTRY] {
+                        let at = main_row_y(&w, row);
+                        assert_eq!(bars.iter().filter(|&&y| Some(y) == at).count(), if at.is_some() { NOTCHES as usize } else { 0 }, "row {row}'s bar");
+                    }
+                    // The setting's arrows of a chosen row from Haptic on: on its line.
+                    let setting: Vec<(i32, i32)> = draws_of(services, ARROW)
+                        .iter()
+                        .filter(|d| matches!(d.shape, Shape::Shaded { corners: Corners::Three(c), .. } if c.iter().map(|p| p.x).min() > Some(170)))
+                        .map(ys)
+                        .collect();
+                    if chosen >= VIBRATION_ENTRY {
+                        // (The game's arrows' table, where the world has it.)
+                        let y = first_y + (chosen - top) * step;
+                        assert_eq!(setting.is_empty(), w.data.arrows.main.is_empty(), "row {chosen}");
+                        assert!(setting.iter().all(|&(y0, y1)| y0 >= y && y1 <= y + step), "row {chosen}: {setting:?}");
+                    } else {
+                        assert!(setting.is_empty(), "row {chosen}: {setting:?}");
+                    }
+                    // The arrows of the list: at the screen's middle, 16 across, as the Graphics page's.
+                    let more: Vec<(i32, i32)> = draws_of(services, ARROW)
+                        .iter()
+                        .filter(|d| match d.shape {
+                            Shape::Shaded { corners: Corners::Three(c), .. } => c.iter().map(|p| p.x).min() == Some(152) && c.iter().map(|p| p.x).max() == Some(168),
+                            _ => false,
+                        })
+                        .map(ys)
+                        .collect();
+                    let over: Vec<_> = more.iter().filter(|&&(y0, y1)| y0 >= heading + 16 && y1 < first_y).collect();
+                    let under: Vec<_> = more.iter().filter(|&&(y0, y1)| y0 > last_y + 14 && y1 < bottom).collect();
+                    assert_eq!((over.len(), under.len()), ((top > 0) as usize, (top + shown < n) as usize), "row {chosen}, the list from {top}: {more:?}");
+                    assert_eq!(more.len(), over.len() + under.len(), "{more:?}");
+                    let mut sorted = more.clone();
+                    sorted.sort();
+                    assert_eq!(sorted, {
+                        let mut want = Vec::new();
+                        if top > 0 {
+                            want.push((first_y - graphics_page::MORE_ABOVE, first_y - graphics_page::MORE_ABOVE + 8));
+                        }
+                        if top + shown < n {
+                            let y = last_y + graphics_page::MORE_BELOW;
+                            want.push((y, y + 8));
+                        }
+                        want
+                    }, "the Graphics page's arrows, in its places");
+                    above += over.len();
+                    below += under.len();
+                    let way = if moves < n + 2 { Buttons::DOWN } else { Buttons::UP };
+                    assert_eq!(press(&mut w, services, way), Some(SOUND_MOVE));
+                    until(&mut w, services, |w| w.options_screen.highlight_time == HIGHLIGHT_FRAMES);
+                }
+                assert!(above > 0 && below > 0);
+                // Cancel from a row below: the cursor back on Exit, the list back on its first eight, and Down from there
+                // leaves it there.
+                for _ in 0..n - 1 {
+                    press(&mut w, services, Buttons::DOWN);
+                }
+                assert_eq!(press(&mut w, services, Buttons::EAST), Some(SOUND_CANCEL));
+                assert_eq!((w.options_screen.main_chosen, main_first_shown(&w)), (EXIT, 0));
+                press(&mut w, services, Buttons::DOWN);
+                assert_eq!((w.options_screen.main_chosen, main_first_shown(&w)), (BRIGHTNESS_ENTRY, 0), "the first Down: the list stays");
             }
         });
     }

@@ -95,10 +95,12 @@ fn played(w: &mut World, sound: i32) {
 }
 
 /// Plays a menu's sound `sound` as the app's own: the whole game's volume (the pause's mute, a fade) never takes it
-/// (Version 1 mixes its menus' sounds in after the game's, at their own level).
+/// (Version 1 mixes its menus' sounds in after the game's, at their own level). Not the console's: never played on
+/// Original's copy; with Original the device puts it after Original's samples.
 pub(super) fn play_own(w: &mut World, services: &mut Services<'_>, sound: i32, balance: i32, loudness: i32) {
     w.sound.voices.own = true;
-    play(w, services, sound, balance, loudness);
+    played(w, sound);
+    play_sound_here(w, services, sound as u16, balance as i8, loudness as u8);
     w.sound.voices.own = false;
 }
 
@@ -111,6 +113,14 @@ pub(super) fn play(w: &mut World, services: &mut Services<'_>, sound: i32, balan
 /// Plays sound `sound` at loudness `loudness` (0 loudest) and stereo balance `balance`; the voice it plays on (-1
 /// none). The radio's two loops each play on their own voice (`notes::RADIO_VOICES`), what it still plays cut first.
 pub(super) fn play_sound(w: &mut World, services: &mut Services<'_>, sound: u16, balance: i8, loudness: u8) -> i32 {
+    let voice = play_sound_here(w, services, sound, balance, loudness);
+    crate::sound::original::mirror_at(w, services, true, crate::sound::original::EFFECT_FROM, |w, s| {
+        play_sound_here(w, s, sound, balance, loudness);
+    });
+    voice
+}
+
+fn play_sound_here(w: &mut World, services: &mut Services<'_>, sound: u16, balance: i8, loudness: u8) -> i32 {
     let voice = key_on_sound(w, services, sound, balance, loudness);
     let own = w.sound.voices.own;
     let r = &mut w.sound.requests;
@@ -151,7 +161,7 @@ fn key_on_sound(w: &mut World, services: &mut Services<'_>, sound: u16, balance:
         let (left, right) = (effects_level(w, k.left) as u16, effects_level(w, k.right) as u16);
         let n = notes::DirectNote { bank: e.bank as i32, program: e.program as usize, note: k.note as i32, left, right };
         // The game takes the left volume for the voice when no tone covers the note.
-        notes::direct_key_on(w, services, n).map_or(left as i32, |vo| vo as i32)
+        notes::direct_key_on(w, services, n).voice_or(left as i32)
     };
     w.sound.voices.controller = None;
     w.sound.requests.key_on.voice = voice;
@@ -163,6 +173,7 @@ fn key_on_sound(w: &mut World, services: &mut Services<'_>, sound: u16, balance:
     }
     let voice = r.key_on.voice;
     if let Some(vo) = usize::try_from(voice).ok().filter(|&vo| vo < w.sound.voices.voices.len()) {
+        notes::read_back(w, vo);
         let pitch = notes::voice_pitch(w, vo);
         let r = &mut w.sound.requests;
         if r.voice_sounds.len() <= vo {
@@ -181,6 +192,11 @@ fn key_on_sound(w: &mut World, services: &mut Services<'_>, sound: u16, balance:
 /// Changes sound `sound` while it plays: its loudness (0 loudest, 255 silent), balance and pitch (`pitch` steps of 2
 /// from the pitch it started at), on the last voice playing it (the radio's loops on theirs). Nothing if none plays it.
 pub(super) fn update_playing(w: &mut World, services: &mut Services<'_>, sound: u16, balance: i8, loudness: u8, pitch: i8) {
+    update_playing_here(w, services, sound, balance, loudness, pitch);
+    crate::sound::original::mirror(w, services, false, |w, s| update_playing_here(w, s, sound, balance, loudness, pitch));
+}
+
+fn update_playing_here(w: &mut World, services: &mut Services<'_>, sound: u16, balance: i8, loudness: u8, pitch: i8) {
     if sound as i32 == FIRST_SOUND {
         return;
     }
@@ -211,6 +227,11 @@ pub(super) fn update_playing(w: &mut World, services: &mut Services<'_>, sound: 
 /// Plays sound `sound` at loudness `loudness` and balance `balance`, `pitch` (-128..127) moving its note by up to 5
 /// semitones and fine-tuning it; not kept as a voice's sound.
 pub(super) fn play_with_pitch(w: &mut World, services: &mut Services<'_>, sound: i32, balance: i32, loudness: i32, pitch: i32) {
+    play_with_pitch_here(w, services, sound, balance, loudness, pitch);
+    crate::sound::original::mirror_at(w, services, true, crate::sound::original::EFFECT_FROM, |w, s| play_with_pitch_here(w, s, sound, balance, loudness, pitch));
+}
+
+fn play_with_pitch_here(w: &mut World, services: &mut Services<'_>, sound: i32, balance: i32, loudness: i32, pitch: i32) {
     played(w, sound);
     let (sound, balance, loudness, pitch) = (sound as u16, balance as i8, loudness as u8, pitch as i8);
     if sound as i32 == FIRST_SOUND {
@@ -385,6 +406,7 @@ pub(super) fn update_with_falloff(w: &mut World, services: &mut Services<'_>, so
 /// Stops the radio's static loop, on its own voice.
 pub(super) fn stop_last_voice(w: &mut World, services: &mut Services<'_>) {
     notes::key_off_voice(w, services, notes::RADIO_VOICES[1]);
+    crate::sound::original::mirror(w, services, true, |w, s| notes::key_off_voice(w, s, notes::RADIO_VOICES[1]));
 }
 
 /// Stops sound `sound` (`key_off`).
@@ -399,6 +421,7 @@ pub(super) fn key_off(w: &mut World, services: &mut Services<'_>, sound: u16) {
     }
     let Some(e) = entry(w, sound) else { return };
     notes::direct_key_off(w, services, e.bank as i32, e.program as usize, e.note as i32);
+    crate::sound::original::mirror(w, services, true, |w, s| notes::direct_key_off(w, s, e.bank as i32, e.program as usize, e.note as i32));
 }
 
 /// Keys off every voice (each fades by its release).
@@ -406,12 +429,22 @@ pub(super) fn stop_all(w: &mut World, services: &mut Services<'_>) {
     for vo in 0..w.sound.voices.voices.len() {
         notes::key_off_voice(w, services, vo);
     }
+    crate::sound::original::mirror(w, services, true, |w, s| {
+        for vo in 0..w.sound.voices.voices.len() {
+            notes::key_off_voice(w, s, vo);
+        }
+    });
 }
 
 /// Cuts every voice (keyed off with no release) but those playing the area change's leaving sound, which plays out.
 /// The cut is a new ambience's: on the console the new map's reads came first, so the leaving sound had ended; ours
 /// are at once (docs/notes/door-leaving-sound.md).
 pub(super) fn cut_all(w: &mut World, services: &mut Services<'_>) {
+    cut_all_here(w, services);
+    crate::sound::original::mirror(w, services, true, cut_all_here);
+}
+
+fn cut_all_here(w: &mut World, services: &mut Services<'_>) {
     let leaving = match w.sound.requests.leaving_sound as i32 {
         0 | FIRST_SOUND => None,
         sound => entry(w, sound as u16),
@@ -495,6 +528,32 @@ mod tests {
             crate::sound::on_controller(&mut w, vec![(1281, [0.0, 0.0])]);
             requests::play(&mut w, s, 1281, 0, 0);
             assert_eq!(crate::sound::controller_started(&mut w), [1281]);
+        });
+    }
+
+    /// The findings (S9, S11): the added menus' own sounds are the app's, not the console's (Version 1 mixes them after
+    /// the game's). With Original, `play_own` plays on the game's own voices alone; Original's copy is never asked (its
+    /// key-on as it was), where before its master volume, which the pause holds at nothing, took the sound. The game's own
+    /// play still reaches the copy.
+    #[test]
+    fn the_menus_own_sounds_stay_out_of_originals_copy() {
+        use crate::sound::original;
+        with_services(|s| {
+            let mut w = place_world();
+            w.sound_original = true;
+            w.sound.original_set = Some(Arc::new(original::SetData::default()));
+            original::mirror_state(&mut w, |_| {});
+            let copy = |w: &mut World| {
+                let mut k = None;
+                original::mirror_state(w, |w| k = Some(w.sound.requests.key_on));
+                k.expect("Original's copy runs")
+            };
+            let before = copy(&mut w);
+            requests::play_own(&mut w, s, 1281, 0, 0);
+            assert_eq!(copy(&mut w), before, "the menu's sound played on Original's copy");
+            assert_eq!(w.sound.requests.key_on.bank, 1, "the menu's sound keyed on the game's own voices");
+            requests::play(&mut w, s, 1281, 0, 0);
+            assert_ne!(copy(&mut w), before, "the game's own play reaches the copy");
         });
     }
 

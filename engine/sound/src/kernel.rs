@@ -9,6 +9,8 @@
 
 use std::f64::consts::PI;
 
+use engine_sound_exact::tables::FOUR_POINT;
+
 /// A resampling filter: `2 * half` weights for each of `phases + 1` read points between two samples (the last equals
 /// the first one sample on), read with a straight line between the two nearest.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +68,18 @@ impl Kernel {
             } else {
                 0.0
             }
+        })
+    }
+
+    /// The original's sound (the Options' Sound: Original): the console's own way of filling between a voice's
+    /// samples, four samples under a soft bell, its weights the console's own list of 512 (`FOUR_POINT`: the bell's
+    /// rising half, 256 steps a sample, in 32,768ths). In the engine's shape: floating point, a straight line between
+    /// two read points, each row scaled to add up to 1 (the list's rows add up to 0.9961, 0.03 dB under).
+    pub fn four_point() -> Kernel {
+        Kernel::from_fn(2, 256, |d| {
+            let steps = (d * 256.0).round() as i64;
+            let at = if steps <= 0 { 511 + steps } else { 512 - steps };
+            if (0..512).contains(&at) { f64::from(FOUR_POINT[at as usize]) / 32_768.0 } else { 0.0 }
         })
     }
 

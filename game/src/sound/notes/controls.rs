@@ -83,6 +83,10 @@ fn data_entry(w: &mut World, owner: Owner) {
     } else {
         channel.bank as i32
     };
+    if let Some(x) = v.exact.as_deref_mut() {
+        let all = channel.nrpn_msb == 0x10 && setting < 14;
+        x.tone_setting(bank_no, channel.program as usize, (!all).then_some((channel.nrpn_msb & 0xF) as usize), setting, value);
+    }
     let Voices { banks, envelope_changes, .. } = v;
     let segments = song
         .and_then(|s| envelope_changes.get(s))
@@ -110,6 +114,9 @@ fn send_pitches(w: &mut World, services: &mut Services<'_>, owner: Owner) {
 
 /// Puts back the envelope of each tone of bank `bank` as it was saved.
 pub fn restore_envelopes(v: &mut Voices, bank: i32) {
+    if let Some(x) = v.exact.as_deref_mut() {
+        x.restore_envelopes(bank);
+    }
     if let Some(b) = v.bank_mut(bank) {
         for tone in b.programs.iter_mut().flat_map(|p| p.tones.iter_mut()) {
             tone.envelope = tone.saved_envelope;

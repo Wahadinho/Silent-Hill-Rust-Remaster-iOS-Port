@@ -129,6 +129,7 @@ pub(super) fn set_layer_volume(w: &mut World, services: &mut Services<'_>, layer
         for channel in 0..CHANNELS {
             if channel_layer(w, channel) == layer {
                 notes::channel_control(w, services, 0, channel, 7, volume as i32 & 0x7F);
+                crate::sound::original::mirror(w, services, false, |w, s| notes::channel_control(w, s, 0, channel, 7, volume as i32 & 0x7F));
             }
         }
     }
@@ -141,13 +142,14 @@ pub(super) fn set_layer(w: &mut World, services: &mut Services<'_>, layer: i32, 
 
 /// The task setting up the song's layers: the setup asked for taken, the song played from its start at the usual
 /// volume (the task done).
-pub(super) fn start_layers(w: &mut World, _services: &mut Services<'_>) {
+pub(super) fn start_layers(w: &mut World, services: &mut Services<'_>) {
     let r = &mut w.sound.requests;
     let asked = r.song_layers_asked;
     r.music_fade = 0;
     r.song_layers_asked = 0;
     r.song_layers = asked;
     w.songs.songs.play(0, false);
+    crate::sound::original::mirror(w, services, true, |w, _| w.songs.songs.play(0, false));
     let r = &mut w.sound.requests;
     r.music_volume = MUSIC_VOLUME;
     r.music_now = MUSIC_VOLUME;
@@ -178,6 +180,12 @@ pub(super) fn stop_now(w: &mut World, services: &mut Services<'_>) {
         w.songs.songs.stop(0);
         notes::silence_song(w, services, 0);
     }
+    crate::sound::original::mirror(w, services, true, |w, s| {
+        if w.songs.songs.status(0) != crate::sound::song::Status::Closed {
+            w.songs.songs.stop(0);
+            notes::silence_song(w, s, 0);
+        }
+    });
     w.sound.requests.music_fade = 0;
     w.sound.requests.song_layers = 0;
 }

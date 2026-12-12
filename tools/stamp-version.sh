@@ -30,7 +30,14 @@ plist="$1/Contents/Info.plist"
 [ -f "$plist" ] || { echo "stamp-version: no Info.plist in $1" >&2; exit 1; }
 version=$(tr -d ' \n' < "$root/app/macos/VERSION" 2>/dev/null) || version=""
 number "$version" || { echo "stamp-version: app/macos/VERSION holds no version (a number like 1.0): \"$version\"" >&2; exit 1; }
-build=$(date +%Y.%-m.%-d)
+# The day: today's, or, when SOURCE_DATE_EPOCH is set (the reproducible-builds convention: seconds since 1970), that
+# moment's day in UTC. tools/release/build.sh sets it to the built commit's time, so the release's stamp is the commit's
+# day wherever and whenever it is built, and two builds of one commit carry the same bytes.
+if [ -n "$SOURCE_DATE_EPOCH" ]; then
+  build=$(TZ=UTC date -r "$SOURCE_DATE_EPOCH" +%Y.%-m.%-d) || { echo "stamp-version: SOURCE_DATE_EPOCH is not a time: $SOURCE_DATE_EPOCH" >&2; exit 1; }
+else
+  build=$(date +%Y.%-m.%-d)
+fi
 for key in CFBundleShortVersionString CFBundleVersion; do /usr/libexec/PlistBuddy -c "Delete :$key" "$plist" >/dev/null 2>&1 || true; done
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" -c "Add :CFBundleVersion string $build" "$plist"
 [ "$(check "$1")" = "$version ($build)" ] || { echo "stamp-version: $1 does not carry the version just written" >&2; exit 1; }

@@ -369,14 +369,19 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
             }
         }
         let fallen = flag(w, FLOOR_FELL);
+        w.map.physics.set_flag_bits(if fallen { FALLEN_FLOOR_TRIGGERS } else { FLAG_OBJECTS });
+    }
+    // The floor drawn west of x 0, and from 40 m east of it too while the ground under it is drawn (decision FARTHER);
+    // its collision and its fall only west of x 0.
+    if objects::drawn_from(w, FLOOR_AT, |x, _| x <= 0) {
+        let fallen = flag(w, FLOOR_FELL);
         let model = st(w).floor_models[usize::from(fallen)];
         map::add_object(w, model, FLOOR_AT, [0, 0, 0]);
-        w.map.physics.set_flag_bits(if fallen { FALLEN_FLOOR_TRIGGERS } else { FLAG_OBJECTS });
     }
     if in_chunks(w, (1, 2, -1, 2), (0, 0, -1, 1)) {
         sway_body(w);
     }
-    if in_chunks(w, (1, -1, 0, 0), (0, 0, -1, 1)) && !flag(w, SEWER_MAP_TAKEN) {
+    if objects::drawn_from(w, SEWER_MAP_AT, objects::in_chunks_at((1, -1, 0, 0), (0, 0, -1, 1))) && !flag(w, SEWER_MAP_TAKEN) {
         let model = st(w).sewer_map_model;
         map::add_object(w, model, SEWER_MAP_AT, [0, 0, 0]);
     }

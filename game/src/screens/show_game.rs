@@ -22,7 +22,8 @@
 //!   over all of it, and HDR lifts it as play (frame.rs `shows`).
 //! - The page up from play has the hint line (y 206, the Select icon and "Show the game"): the Brightness screen's and
 //!   the Graphics page's (brightness_rows.rs, graphics_page.rs: everything above it 16 higher, Version 1's lift), and the
-//!   game's lists' (`list_hint`: the Options list 16 higher, its last row would reach it; Extra Options as they are).
+//!   game's lists' (`list_hint`: the Options list at the Graphics page's places, 16 higher as that page; Extra Options
+//!   as they are).
 //! - Each page comes up with the game hidden, and leaving the Options hides it.
 //! - Available on the Options reached from play (in game, or from the item screen) once a picture is kept; never from
 //!   the title. Select is the game's for nothing on these pages; where the player gave it to enter, cancel or the
@@ -84,9 +85,9 @@ const BAND_LAYER: i32 = 15;
 /// The hint line's icons over the band.
 pub(super) const ICON_LAYER: i32 = BAND_LAYER - 1;
 const BAND: DrawKind = DrawKind(33);
-/// The game's lists: the first entry's top (main, extra), the entries' step; what of a list's row the band takes (its
-/// text, its setting's arrows, a volume bar) within this far above and below its line.
-const LIST_TOP: i32 = 56;
+/// The extra options' list: the first entry's top, the entries' step (the main list's rows stand at the Graphics page's
+/// places: options.rs `main_row_y`); what of a list's row the band takes (its text, its setting's arrows, a volume bar)
+/// within this far above and below its line.
 const EXTRA_TOP: i32 = 64;
 const LIST_STEP: i32 = 16;
 const ROW_STRIP: (i32, i32) = (4, 18);
@@ -200,20 +201,20 @@ pub(super) fn draw_hint(w: &mut World, services: &mut Services<'_>, links: &mut 
     brightness_rows::draw_icon(w, links, Icon::Select, SELECT_X, showing);
 }
 
-/// The game's lists from play (a game to show): the hint line under them, and where the list's last row would reach it
-/// (its underline below y 190: the Options' nine rows), the list's own draws this step (from `page_draws` on: its text,
-/// arrows, volume bars, underline and bullets; not its picture and bands) 16 higher, as Version 1's page lifts
-/// everything above its hint line.
+/// The game's lists from play (a game to show): the hint line under them. The main list stands at the Graphics page's
+/// places, already 16 higher over it (graphics_page.rs `places`); where the extra options' last row would reach it
+/// (its underline below y 190), their own draws this step (from `page_draws` on: text, arrows, volume bars, underline
+/// and bullets; not the picture and bands) 16 higher, as Version 1's page lifts everything above its hint line.
 pub(super) fn list_hint(w: &mut World, services: &mut Services<'_>, page_draws: usize) {
-    let (top, entries) = match page_of(w) {
-        Some(Page::List) => (LIST_TOP, super::MAIN_ENTRIES),
-        Some(Page::Extra) => (EXTRA_TOP, w.options_screen.extra_entries),
+    let lift = match page_of(w) {
+        Some(Page::List) => false,
+        Some(Page::Extra) => EXTRA_TOP + (w.options_screen.extra_entries - 1) * LIST_STEP + 14 > LAST_UNDERLINE,
         _ => return,
     };
     if !available(w) {
         return;
     }
-    if top + (entries - 1) * LIST_STEP + 14 > LAST_UNDERLINE {
+    if lift {
         let lifted = [crate::fade::kinds::TEXT, super::ARROW, super::VOLUME_BAR, super::HIGHLIGHT, super::BULLET];
         let up = Point { x: 0, y: -super::graphics_page::HINT_LIFT };
         for d in services.canvas.take_from(page_draws) {
@@ -250,10 +251,10 @@ pub(super) fn band(w: &mut World, services: &mut Services<'_>, page: &[Draw]) {
         Page::List | Page::Extra => {
             let o = &w.options_screen;
             let (chosen, count, top) = match on {
-                Page::List => (o.main_chosen, super::MAIN_ENTRIES, LIST_TOP),
-                _ => (o.extra_chosen, o.extra_entries, EXTRA_TOP),
+                Page::List => (o.main_chosen, super::MAIN_ENTRIES, super::main_row_y(w, o.main_chosen).unwrap_or(0)),
+                _ => (o.extra_chosen, o.extra_entries, EXTRA_TOP + o.extra_chosen * LIST_STEP),
             };
-            moved_row(services, page, top + chosen * LIST_STEP);
+            moved_row(services, page, top);
             ((chosen.max(0) as usize, count.max(1) as usize), HINT_Y)
         }
     };

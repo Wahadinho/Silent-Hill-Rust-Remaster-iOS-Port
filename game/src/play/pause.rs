@@ -4,7 +4,7 @@
 
 //! The pause (the facts of Version 1's core/play_states.rs:467-504): "PAUSED" blinking a second on, a second off, the
 //! play time still counting, the music and sounds held on the first frame; the pause button resumes. Under it Version 1's
-//! rows (the owner's menus, Nov 15; screens/pause_menu.rs): Resume, Brightness, Graphics & Music and Return to Title.
+//! rows (the owner's menus, Nov 15; screens/pause_menu.rs): Resume, Brightness, Graphics and Return to Title.
 //!
 //! The world is stopped by the in-game frame around it (the time step 0, as for any play state but gameplay), and the
 //! rest of the frame goes on drawing it: the picture stays, the text over it.
@@ -169,7 +169,7 @@ mod tests {
     }
 
     /// The rows (the owner's menus): the cursor starts on Resume and goes round; Resume and a cancel button go back to
-    /// gameplay; Brightness and Graphics & Music open the game's Options on that screen, coming back on that row; Return
+    /// gameplay; Brightness and Graphics open the game's Options on that screen, coming back on that row; Return
     /// to Title asks first (No chosen), and Yes asks for the game's warm reset.
     #[test]
     fn the_rows_choose() {
@@ -190,7 +190,7 @@ mod tests {
         w.options_screen.pause.returning = Some(2);
         states::set_play_state(&mut w, PlayState::Paused);
         run_state(&mut w, PlayState::Paused);
-        assert_eq!(w.options_screen.pause.row, 2, "back on Graphics & Music");
+        assert_eq!(w.options_screen.pause.row, 2, "back on Graphics");
         frame(&mut w, Buttons::DOWN);
         frame(&mut w, Buttons::SOUTH);
         assert_eq!(w.states.play_state, PlayState::Paused, "Return to Title asks");

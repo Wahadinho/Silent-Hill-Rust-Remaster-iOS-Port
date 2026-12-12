@@ -902,6 +902,7 @@ impl Draw for WindowDraw {
             let bars = self.bars.iter().flatten().copied().find(|b| b.0 == [width, height]);
             self.renderer.set_side_bars(bars);
             two.screen_lines = gpu::camera::fitted(gpu::picture::own_width([width, height], bars), height).height as u32;
+            two.screen_size = [gpu::picture::own_width([width, height], bars), height];
             // The X note over the finished picture, at the window's own pixels.
             let note = two.note;
             let overlay = two.note_draw.overlay(note, width, height);

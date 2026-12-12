@@ -1,0 +1,139 @@
+# The release image (.dmg), built here from the tagged commit, so anyone can read in this run's log that it came from
+# that commit (issue 1). The same script a Mac uses: tools/release/build.sh (cargo build --release by
+# tools/pack-app.sh, the image by tools/pack-image.sh).
+# - On a tag v<version> (v1.5, or v1.5-<anything> for a trial): the tag must name the version the app carries; the image
+#   and the guide's two pages (1-How-to-install-and-play.html, 2-What-is-new-in-the-Remaster.html, the names every
+#   release uses, their links to each other made to match) are put on the tag's release (a draft is made if there is
+#   none: it is published by hand).
+# - By hand (Actions, Run workflow): the image is kept as the run's artifact for 7 days.
+# - On a public repository the image's provenance is signed (gh attestation verify <the .dmg> -R <owner/repo>).
+#   The two pages are signed the same way. GitHub signs provenance for private repositories only on its Enterprise
+#   plan, so there the step is left out.
+# Pinned, so a build here is the build on the Mac that made the release: the runner (macOS 27 with Xcode 27.0, build
+# 27A266a), the compiler (Rust 1.98.1 as Homebrew bottled it, with its LLVM 22.1.8: tools/release/toolchain.sh), the
+# crates (Cargo.lock), dmgbuild (tools/release/image-python.txt), every action by its commit. The two files the app
+# carries that are not made from source come from Version 1.4's public image, each checked by its sha256
+# (tools/release/fetch-carried.sh says what they are and why).
+name: Release image
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: write       # the image put on the tag's release
+      id-token: write       # the provenance's signature
+      attestations: write   # the provenance kept with the repository
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      CARGO_TERM_COLOR: never
+      CARGO_TERM_PROGRESS_WHEN: never
+    steps:
+      - name: The commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag names the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(tr -d ' \n' < app/macos/VERSION)
+          case "$TAG" in "v$version"|"v$version"-*) echo "tag $TAG, version $version" ;;
+            *) echo "::error::the tag $TAG does not name the version the app carries ($version, app/macos/VERSION)"; exit 1 ;; esac
+
+      - name: Xcode 27.0 (27A266a)
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.0.app
+          unset SDKROOT MACOSX_DEPLOYMENT_TARGET
+          sw_vers; xcodebuild -version; ld -v 2>&1 | head -1; clang --version | head -1
+          xcodebuild -version | grep -qx 'Build version 27A266a'
+          [ "$(xcrun --sdk macosx --show-sdk-version)" = 27.0 ]
+
+      - name: Rust 1.98.1 (Homebrew's bottle, LLVM 22.1.8)
+        run: sh tools/release/toolchain.sh
+
+      - name: The two carried files, from Version 1.4's public image
+        run: sh tools/release/fetch-carried.sh "$RUNNER_TEMP/carried"
+
+      - name: dmgbuild 1.6.5
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/image-python"
+          "$RUNNER_TEMP/image-python/bin/pip" install --quiet --disable-pip-version-check --require-hashes --no-deps -r tools/release/image-python.txt
+          "$RUNNER_TEMP/image-python/bin/python3" -V
+
+      - name: The app and the image
+        env:
+          PACK_FULL_SPEED: '1'
+        run: |
+          unset SDKROOT MACOSX_DEPLOYMENT_TARGET RUSTFLAGS
+          IMAGE_PYTHON="$RUNNER_TEMP/image-python/bin/python3" sh tools/release/build.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/carried"
+          echo "--- every file in the image, by sha256"
+          cat "$RUNNER_TEMP/out/contents.sha256"
+
+      - name: The guide's two pages, named as on every release
+        run: |
+          pages="$RUNNER_TEMP/pages"; mkdir -p "$pages"
+          one='1%20%C2%B7%20How%20to%20install%20and%20play.html'; two='2%20%C2%B7%20What%20is%20new%20in%20the%20Remaster.html'
+          sed "s#href=\"$two\"#href=\"2-What-is-new-in-the-Remaster.html\"#g" "tools/image/pages/1 · How to install and play.html" > "$pages/1-How-to-install-and-play.html"
+          sed "s#href=\"$one\"#href=\"1-How-to-install-and-play.html\"#g" "tools/image/pages/2 · What is new in the Remaster.html" > "$pages/2-What-is-new-in-the-Remaster.html"
+          if grep -q -e "$one" -e "$two" "$pages"/*.html; then echo "::error::a link between the pages still names the image's copy"; exit 1; fi
+          ( cd "$pages" && shasum -a 256 *.html )
+
+      - name: The provenance of the image and the two pages (public repository only)
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/out/Silent-Hill-Rust-Remaster-*.dmg
+            ${{ runner.temp }}/pages/*.html
+
+      - name: Keep the image (a run by hand)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image
+          path: |
+            ${{ runner.temp }}/out/Silent-Hill-Rust-Remaster-*.dmg
+            ${{ runner.temp }}/out/contents.sha256
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Put the image on the tag's release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          image=$(ls "$RUNNER_TEMP"/out/Silent-Hill-Rust-Remaster-*.dmg)
+          one="$RUNNER_TEMP/pages/1-How-to-install-and-play.html"; two="$RUNNER_TEMP/pages/2-What-is-new-in-the-Remaster.html"
+          version=$(tr -d ' \n' < app/macos/VERSION)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$image" "$one" "$two" --clobber
+          else
+            trial=; [ "$TAG" = "v$version" ] || trial=--prerelease
+            gh release create "$TAG" "$image" "$one" "$two" --draft $trial --verify-tag --title "Version $version" \
+              --notes "Built by GitHub Actions from commit $GITHUB_SHA: $RUN"
+          fi
+          echo "on the release $TAG, by sha256:"
+          for f in "$one" "$two" "$image"; do echo "$(shasum -a 256 "$f" | cut -d' ' -f1)  $(basename "$f")"; done

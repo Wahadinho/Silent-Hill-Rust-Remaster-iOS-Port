@@ -320,12 +320,15 @@ impl Feel {
     }
 
     /// The sounds the controller plays too: each one's number and its shares (speaker, grips; 1 as the game plays it).
-    pub fn table(&self) -> Vec<(u16, [f32; 2])> {
+    /// With `speaker` false (the Options' Speaker row Off) none on the speaker: each sound's speaker share 0, a sound
+    /// only the speaker played left out, the grips' as tuned.
+    pub fn table(&self, speaker: bool) -> Vec<(u16, [f32; 2])> {
         SOUNDS
             .iter()
             .zip(&self.sound)
-            .filter(|(_, f)| f.speaker > 0 || f.feel > 0 || f.effect.form != Form::Off)
-            .map(|(s, f)| (s.id, [f32::from(f.speaker) / 100.0, f32::from(f.feel) / 100.0]))
+            .map(|(s, f)| (s, f, if speaker { f.speaker } else { 0 }))
+            .filter(|(_, f, on_speaker)| *on_speaker > 0 || f.feel > 0 || f.effect.form != Form::Off)
+            .map(|(s, f, on_speaker)| (s.id, [f32::from(on_speaker) / 100.0, f32::from(f.feel) / 100.0]))
             .collect()
     }
 
@@ -421,6 +424,8 @@ impl WithSound {
 pub struct Steps {
     follow: Option<Follow>,
     on: bool,
+    /// The controller's speaker plays the sounds its table gives it (the Options' Speaker row On), as last told.
+    speaker: bool,
     /// A new feel came: the game told the sounds' shares again at the next step.
     retell: bool,
 }
@@ -428,7 +433,7 @@ pub struct Steps {
 impl Steps {
     /// `feel` none: the motors alone.
     pub fn new(feel: Option<Feel>) -> Steps {
-        Steps { follow: feel.map(Follow::new), on: false, retell: false }
+        Steps { follow: feel.map(Follow::new), on: false, speaker: true, retell: false }
     }
 
     /// A new feel saved while the game runs, played from the next step (the shots counted so far kept); the sounds the
@@ -456,9 +461,10 @@ impl Steps {
         };
         hand.feel = follow.step(play.feel_moment());
         let on = hand.feel.is_some();
-        if on != self.on || retell {
-            self.on = on;
-            play.sounds_on_controller(if on { follow.feel.table() } else { Vec::new() });
+        let speaker = !play.speaker_off();
+        if on != self.on || speaker != self.speaker || retell {
+            (self.on, self.speaker) = (on, speaker);
+            play.sounds_on_controller(if on { follow.feel.table(speaker) } else { Vec::new() });
             play.feel_with_sound(on.then_some(&follow.feel));
         }
     }
@@ -629,7 +635,15 @@ mod tests {
         let mut f = Feel::of_playing_file(&format!("{text}sound radio-interference: speaker 100, feel 0, shape off # the radio\nsound step-metal: speaker 100, feel 40\nhammer: style haptic, strength 136, sharp 60, ring 287\nhandgun: strength 90\n"));
         assert_eq!((f.sound[sound("radio-interference")].speaker, f.sound[sound("step-metal")].speaker, f.sound[sound("step-metal")].feel), (100, 100, 40));
         assert_eq!((f.vib[key("hammer")].style, f.vib[key("hammer")].strength, f.vib[key("handgun")].strength), (Style::Haptic, 136, 90));
-        assert!(f.table().iter().any(|(id, shares)| *id == SOUNDS[sound("radio-interference")].id && shares[0] == 1.0), "the radio's interference on the speaker");
+        assert!(f.table(true).iter().any(|(id, shares)| *id == SOUNDS[sound("radio-interference")].id && shares[0] == 1.0), "the radio's interference on the speaker");
+        // The Options' Speaker row Off: nothing on the speaker, the grips' shares as tuned, a sound only the speaker
+        // played left out (the radio's interference), a felt one kept (metal's footstep, felt at 40).
+        let (on, off) = (f.table(true), f.table(false));
+        assert!(off.iter().all(|(_, [speaker, _])| *speaker == 0.0));
+        assert!(!off.iter().any(|(id, _)| *id == SOUNDS[sound("radio-interference")].id), "the radio's interference only on the speaker");
+        assert!(off.contains(&(SOUNDS[sound("step-metal")].id, [0.0, 0.4])));
+        let felt = |t: &[(u16, [f32; 2])]| t.iter().filter(|(_, s)| s[1] > 0.0).map(|(id, s)| (*id, s[1])).collect::<Vec<_>>();
+        assert_eq!(felt(&on), felt(&off), "the grips' shares the same");
         // The footsteps that sound like metal and have no line of their own play metal's line.
         for (step, ground) in names::like().filter(|&(_, g)| g == sound("step-metal")) {
             assert_eq!(f.sound[step], f.sound[ground], "{}", SOUNDS[step].key);
@@ -664,8 +678,8 @@ mod tests {
         }
         assert_eq!((f.sound[sound("step-1388")].speaker, f.sound[sound("step-1388")].feel), (0, 40));
         assert_eq!(f.sound[sound("step-1346")].effect.form, Form::DoubleTap);
-        assert!(f.table().contains(&(id("step-1388"), [0.0, 0.4])), "by the bus: felt as other floor B");
-        assert!(f.table().contains(&(id("step-1543"), [1.22, 2.0])));
+        assert!(f.table(true).contains(&(id("step-1388"), [0.0, 0.4])), "by the bus: felt as other floor B");
+        assert!(f.table(true).contains(&(id("step-1543"), [1.22, 2.0])));
         let own = Feel::of_playing_file(&format!("{his}sound step-1388: speaker 50, feel 90, shape off
 "));
         assert_eq!((own.sound[sound("step-1388")].speaker, own.sound[sound("step-1388")].feel), (50, 90));
@@ -697,7 +711,7 @@ mod tests {
         assert_eq!(f.sound[sound("radio-static")].speaker, 97);
         assert_eq!(f.trigger[1], Trigger { pull: Pull::Resist, start: 2, give: 5, force: 2, kick: 4, buzz: 40, length: 75 });
         assert_eq!(f.trigger[3], Trigger::NONE);
-        let table = f.table();
+        let table = f.table(true);
         assert_eq!(table.len(), 9 + 4, "his nine and the menus' four");
         assert!(table.contains(&(1290, [2.0, 1.4])));
         assert!(table.contains(&(1293, [0.6, 0.0])));
@@ -718,14 +732,14 @@ mod tests {
             assert_eq!(e("menu-cancel"), Some((Form::Falling, 60, 40, 120)));
             assert_eq!(e("game-start"), Some((Form::Rising, 100, 50, 700)));
             for k in ["menu-move", "menu-confirm", "menu-cancel", "game-start"] {
-                assert!(f.table().contains(&(id(k), [0.0, 0.0])), "{k}: its touch alone");
+                assert!(f.table(true).contains(&(id(k), [0.0, 0.0])), "{k}: its touch alone");
             }
         }
         assert_eq!((id("menu-move"), id("menu-confirm"), id("menu-cancel"), id("game-start")), (1305, 1307, 1306, 1281));
         let f = Feel::of_playing_file(&format!("{his_file}sound menu-move: strength 70\nsound game-start: shape off\n"));
         assert_eq!(f.effect(id("menu-move")).map(|e| (e.strength, e.tone)), Some((70, 65)));
         assert_eq!(f.effect(id("game-start")), None);
-        assert!(!f.table().iter().any(|(s, _)| *s == id("game-start")), "off: not on the controller");
+        assert!(!f.table(true).iter().any(|(s, _)| *s == id("game-start")), "off: not on the controller");
         let mut st = Settings::default();
         st.set("feel.sound.menu-cancel", "length 200");
         assert_eq!(Feel::from_studio(Some(his_file), &st).unwrap().effect(id("menu-cancel")).map(|e| e.length), Some(200));

@@ -211,6 +211,14 @@ impl GamePixel {
         Some(GamePixel { lens: one, pick: [cx * across, cy * down], depth: v[2] })
     }
 
+    /// The whole picture's view for the view test (renderer `gather`): the lens `lens` and its move `pick` made
+    /// `margin` times wider, and its near side at the camera itself, never at the lens's near plane: the scene draws a
+    /// face whole however near the camera it comes (what-we-changed, Faces at the camera), so only a box wholly behind
+    /// the camera lies past it (at the near plane, a wall the camera grazes, wholly within it, was left out).
+    pub fn whole_view(lens: Lens, pick: [f32; 2], margin: f32) -> GamePixel {
+        GamePixel { lens: Lens { fx: lens.fx / margin, fy: lens.fy / margin, near: 0.0 }, pick: [pick[0] / margin, pick[1] / margin], depth: 0.0 }
+    }
+
     /// Whether anything inside the world box with these `corners` can cover the pixel: false when every corner lies
     /// past the same side of the pixel's view (its four sides, or nearer than the near plane). A box is convex, so then
     /// nothing in it reaches the pixel.
@@ -241,6 +249,20 @@ pub fn box_corners<'a>(world: &'a engine::scene::Transform, bounds: &'a [f32; 6]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The view test keeps a part the camera grazes, wholly nearer than the lens's near plane (the scene draws it whole
+    /// up to the camera), and leaves out one wholly behind the camera or wholly beside the picture.
+    #[test]
+    fn the_view_test_keeps_a_part_at_the_camera() {
+        let view = GamePixel::whole_view(Lens { fx: 0.9, fy: 1.2, near: NEAR }, [0.0, 0.0], 1.05);
+        let rows = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let block = |least: [f32; 3], most: [f32; 3]| box_corners(&engine::scene::Transform::IDENTITY, &[least[0], least[1], least[2], most[0], most[1], most[2]]).collect::<Vec<_>>();
+        assert!(view.may_cover(&rows, block([-0.5, -0.5, 0.01], [0.5, 0.5, 0.04])), "a wall section 1 to 4 cm ahead");
+        assert!(view.may_cover(&rows, block([-0.5, -0.5, -0.3], [0.5, 0.5, 0.02])), "from behind the camera to 2 cm ahead");
+        assert!(!view.may_cover(&rows, block([-0.5, -0.5, -0.3], [0.5, 0.5, -0.01])), "wholly behind the camera");
+        assert!(!view.may_cover(&rows, block([5.0, -0.5, 1.0], [6.0, 0.5, 2.0])), "wholly beside the picture");
+        assert!(view.may_cover(&rows, block([-0.5, -0.5, 1.0], [0.5, 0.5, 2.0])), "ahead, in the picture");
+    }
 
     /// A piece of the game's screen drawn alone: the whole screen is the lens as it is; a piece's lens puts each point
     /// of the screen where the whole picture had it, moved and scaled to the piece (its corners at the picture's), and

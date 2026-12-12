@@ -12,4 +12,5 @@ name = "engine_sound"
 
 [dependencies]
 engine.workspace = true
+engine-sound-exact.workspace = true
 cpal = "0.15"

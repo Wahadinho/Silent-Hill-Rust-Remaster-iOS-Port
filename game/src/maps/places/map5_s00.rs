@@ -779,13 +779,15 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
         let state = st(w);
         (state.map_model, state.save_point_model, state.common_models)
     };
-    if in_chunks(w, (1, 2, -1, 2), (1, -2, -1, -2)) {
-        if !flag(w, MAP_TAKEN) {
-            map::add_object(w, map_model, MAP_AT.0, MAP_AT.1);
-        }
+    // Each drawn from its chunk, and from the chunks beside too while the ground under it is drawn (decision FARTHER).
+    let by_map = objects::in_chunks_at((1, 2, -1, 2), (1, -2, -1, -2));
+    if !flag(w, MAP_TAKEN) && objects::drawn_from(w, MAP_AT.0, &by_map) {
+        map::add_object(w, map_model, MAP_AT.0, MAP_AT.1);
+    }
+    if objects::drawn_from(w, SAVE_POINT_0.0, &by_map) {
         map::add_object(w, save_point, SAVE_POINT_0.0, SAVE_POINT_0.1);
     }
-    if in_chunks(w, (1, -3, -1, -3), (1, -3, -1, -3)) {
+    if objects::drawn_from(w, SAVE_POINT_1.0, objects::in_chunks_at((1, -3, -1, -3), (1, -3, -1, -3))) {
         map::add_object(w, save_point, SAVE_POINT_1.0, SAVE_POINT_1.1);
     }
     if in_chunks(w, (1, -3, -1, -3), (1, -2, -1, -2)) && !flag(w, SOUND_HEARD) && flag(w, EXIT_KEY_TAKEN) && w.harry.position[2] < q12(-66.0) {

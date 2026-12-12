@@ -11,7 +11,7 @@ use super::fight::{CENTRE_X, CENTRE_Z, MOTOR, fight_camera};
 use super::glow;
 use super::*;
 use crate::map::{add_object, add_one_of, set_model_name};
-use crate::maps::box_on_screen;
+use crate::maps::{box_in_picture, box_on_screen};
 use crate::sound::requests;
 use crate::physics::FLAG_OBJECTS;
 
@@ -94,24 +94,32 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
             st(w).loops_playing = false;
         }
     } else {
-        if cell == 15 + (15 << 8) {
+        // The save point drawn from its cell, and from the cells beside too while the ground under it is drawn
+        // (decision FARTHER).
+        if crate::maps::objects::drawn_from(w, SAVE_POINT_AT.0, crate::maps::objects::in_cells(&[15 + (15 << 8)])) {
             let (at, turn) = SAVE_POINT_AT;
             let model = st(w).save_point;
             add_object(w, model, at, turn);
         }
         let [hx, _, hz] = w.harry.position;
-        if !flag(w, FLAG_452)
-            && near(hx, q12(8.0), q12(20.0))
-            && near(hz, q12(-28.0), q12(22.0))
-            && box_on_screen(&w.view, q12(7.0), q12(11.0), q12(-14.0), 0, q12(-36.0), q12(-20.0))
-        {
+        // The Ferris wheel turns, and takes the game's random numbers for its gondolas' swings, only while on the game's
+        // own screen (the game's rule: with Widescreen on the game must play as with it off); in the picture's sides
+        // alone it is drawn as it stands. The swing ride (its turn read by nothing else, no random number) turns while
+        // in the picture; with Widescreen off both tests are the game's, the swing ride only when the wheel does not run.
+        let wheel_near = !flag(w, FLAG_452) && near(hx, q12(8.0), q12(20.0)) && near(hz, q12(-28.0), q12(22.0));
+        if wheel_near && box_on_screen(&w.view, q12(7.0), q12(11.0), q12(-14.0), 0, q12(-36.0), q12(-20.0)) {
             run_ferris_wheel(w);
-        } else if !flag(w, ALESSA_SEEN)
-            && near(hx, q12(-16.0), q12(20.0))
-            && near(hz, q12(-64.0), q12(20.0))
-            && box_on_screen(&w.view, q12(-22.0), q12(-9.0), q12(-8.0), 0, q12(-69.0), q12(-58.0))
-        {
-            run_swing_ride(w);
+        } else {
+            if wheel_near && box_in_picture(w, q12(7.0), q12(11.0), q12(-14.0), 0, q12(-36.0), q12(-20.0)) {
+                draw_ferris_wheel(w);
+            }
+            if !flag(w, ALESSA_SEEN)
+                && near(hx, q12(-16.0), q12(20.0))
+                && near(hz, q12(-64.0), q12(20.0))
+                && box_in_picture(w, q12(-22.0), q12(-9.0), q12(-8.0), 0, q12(-69.0), q12(-58.0))
+            {
+                run_swing_ride(w);
+            }
         }
         if flag(w, FLAUROS_LYING) {
             let state = st(w);
@@ -192,7 +200,10 @@ fn run_merry_go_round(w: &mut World, s: &mut Services<'_>) {
     let horses = st(w).horses;
     for i in 0..10 {
         let (x, z) = (HORSE_X[i].wrapping_add(CENTRE_X), HORSE_Z[i].wrapping_add(CENTRE_Z));
-        if box_on_screen(&w.view, x - q12(1.0), x + q12(1.0), q12(-2.0), 0, z - q12(1.0), z + q12(1.0)) {
+        // (Drawn while in the picture, its sides too with Widescreen; the ridden horse's height, a rule of Monster
+        // Cybil's, still only while on the game's screen.)
+        if box_in_picture(w, x - q12(1.0), x + q12(1.0), q12(-2.0), 0, z - q12(1.0), z + q12(1.0)) {
+            let on_screen = box_on_screen(&w.view, x - q12(1.0), x + q12(1.0), q12(-2.0), 0, z - q12(1.0), z + q12(1.0));
             let n = i as i32;
             let (bob, model) = if i < 6 {
                 (sin(turn * 4 + q12(1.0) * n / 3), 1)
@@ -201,7 +212,7 @@ fn run_merry_go_round(w: &mut World, s: &mut Services<'_>) {
             };
             let y = (q12(-1.0) - bob) / 5;
             add_one_of(w, horses[model], i, [x, y, z], [0, HORSE_HEADINGS[i], 0]);
-            if w.chars.list.first().is_some_and(|c| c.kind == MONSTER_CYBIL) && n == chars::monster_cybil::ridden_horse(w, 0) {
+            if on_screen && w.chars.list.first().is_some_and(|c| c.kind == MONSTER_CYBIL) && n == chars::monster_cybil::ridden_horse(w, 0) {
                 chars::monster_cybil::set_horse_height(w, 0, y);
             }
         }
@@ -214,7 +225,7 @@ fn run_merry_go_round(w: &mut World, s: &mut Services<'_>) {
     let centre: Vector = [CENTRE_X, q12(1.0), CENTRE_Z];
     let hut_x = (sin(turn + deg(180.0) as i32).wrapping_mul(q12(8.0)) >> 12).wrapping_add(centre[0]);
     let hut_z = (cos(turn + deg(180.0) as i32).wrapping_mul(q12(8.0)) >> 12).wrapping_add(centre[2]);
-    if box_on_screen(&w.view, hut_x - q12(4.5), hut_x + q12(4.5), q12(-2.0), 0, hut_z - q12(4.5), hut_z + q12(4.5)) {
+    if box_in_picture(w, hut_x - q12(4.5), hut_x + q12(4.5), q12(-2.0), 0, hut_z - q12(4.5), hut_z + q12(4.5)) {
         add_object(w, hut[0], centre, [0, turn as i16, 0]);
         add_object(w, hut[1], centre, [0, (turn as i16).wrapping_add(deg(11.25)), 0]);
     }
@@ -231,7 +242,7 @@ fn run_merry_go_round(w: &mut World, s: &mut Services<'_>) {
     }
     for i in 0..8 {
         let (x0, x1, z0, z1) = (xs[i], xs[(i + 1) & 7], zs[i], zs[(i + 1) & 7]);
-        if box_on_screen(&w.view, x0.min(x1) - q12(0.2), x0.max(x1) + q12(0.2), q12(-2.0), 0, z0.min(z1) - q12(0.2), z0.max(z1) + q12(0.2)) {
+        if box_in_picture(w, x0.min(x1) - q12(0.2), x0.max(x1) + q12(0.2), q12(-2.0), 0, z0.min(z1) - q12(0.2), z0.max(z1) + q12(0.2)) {
             add_one_of(w, if i != 0 { fence_post } else { hut[2] }, i, [centre[0], y, centre[2]], [0, heading, 0]);
         }
         y = 0;
@@ -248,7 +259,7 @@ fn run_merry_go_round(w: &mut World, s: &mut Services<'_>) {
     }
     for i in 0..4 {
         let (x0, x1, z0, z1) = (xs[i], xs[(i + 1) & 3], zs[i], zs[(i + 1) & 3]);
-        if box_on_screen(&w.view, x0.min(x1) - q12(0.4), x0.max(x1) + q12(0.4), q12(-2.0), 0, z0.min(z1) - q12(0.4), z0.max(z1) + q12(0.4)) {
+        if box_in_picture(w, x0.min(x1) - q12(0.4), x0.max(x1) + q12(0.4), q12(-2.0), 0, z0.min(z1) - q12(0.4), z0.max(z1) + q12(0.4)) {
             add_one_of(w, hub[0], i, [CENTRE_X, 0, CENTRE_Z], [0, heading, 0]);
             add_one_of(w, hub[1], i, [CENTRE_X, 0, CENTRE_Z], [0, heading, 0]);
         }
@@ -330,6 +341,11 @@ fn run_ferris_wheel(w: &mut World) {
         state.swings[i] = swing;
         state.swing_speeds[i] = speed;
     }
+    draw_ferris_wheel(w);
+}
+
+/// The Ferris wheel drawn as it stands: its five spokes in sight and their gondolas (`run_ferris_wheel` turns it first).
+fn draw_ferris_wheel(w: &mut World) {
     let state = st(w);
     let (wheel_turn, steps, swings, wheel_back, gondolas) = (state.wheel_turn, state.wheel_steps, state.swings, state.wheel_back, state.gondolas);
     let data = std::sync::Arc::clone(&w.data);
@@ -349,7 +365,7 @@ fn run_ferris_wheel(w: &mut World) {
         // The fifth gondola has no swing of its own: it hangs still (the original read past the array here).
         let tilt = swings.get(i as usize).map_or(0, |swing| (swing >> 12) as i16);
         let [x, y, z] = gondola;
-        if box_on_screen(&w.view, x - q12(1.0), x + q12(1.0), y + q12(-0.2), y + q12(2.0), z - q12(1.0), z + q12(1.0)) {
+        if box_in_picture(w, x - q12(1.0), x + q12(1.0), y + q12(-0.2), y + q12(2.0), z - q12(1.0), z + q12(1.0)) {
             add_one_of(w, gondolas[((steps as i32 + i) & 1) as usize], which, gondola, [tilt, 0, 0]);
         }
         offset += q12(27.0);

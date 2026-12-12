@@ -77,6 +77,9 @@ pub struct Step {
     pub end: u64,
     /// Its events, the last to land first (the sound's thread takes them from the end).
     pub events: Vec<Event>,
+    /// With the Options' Sound row on Original (and its data set there): the samples Original made in the step, at
+    /// 44,100, as made (737 or 738 a step; `rate_match`); none with Clear.
+    pub original: Option<Vec<[i16; 2]>>,
 }
 
 /// Makes each step ready, keeping the reverb's settings made ready at the output rate.
@@ -141,7 +144,7 @@ impl Prepare {
         }
         // The face hands them in the order they land; the sound's thread takes them from the end.
         events.reverse();
-        Step { frame: step.frame, end: self.timeline.sample(step.frame + 1, When(0)), events }
+        Step { frame: step.frame, end: self.timeline.sample(step.frame + 1, When(0)), events, original: None }
     }
 }
 

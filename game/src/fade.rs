@@ -257,6 +257,17 @@ pub(crate) fn draw_picture(_w: &mut World, canvas: &mut Canvas, tex: TexId, src:
     });
 }
 
+/// `draw_picture` on the rectangle `dst` (the canvas's), its texels spread over it (Widescreen's zoomed movies).
+pub(crate) fn draw_picture_sized(canvas: &mut Canvas, tex: TexId, src: Rect, dst: Rect) {
+    canvas.add(Draw {
+        layer: PICTURE_LAYER,
+        blend: Blend::Opaque,
+        dither: false,
+        kind: kinds::PICTURE,
+        shape: Shape::Picture { tex, src, dst: corners(dst.x, dst.y, dst.width, dst.height), tint: Tint::NONE },
+    });
+}
+
 /// A still picture's rows on a screen of one field: its middle row at the screen's middle row.
 const PICTURE_ROWS: i32 = 240;
 

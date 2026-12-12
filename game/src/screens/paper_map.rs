@@ -26,6 +26,15 @@
 //! **Fixed, the original's bug:** the map was drawn one texel short across and down (its last column and row never
 //! drawn: a black line at the screen's right edge); it is drawn whole.
 //!
+//! **Widescreen (the owner, Dec 12: "When it's in full screen, it is in 4:3, but when I zoom, it smoothly fills the full
+//! screen"; "smoothly widens with the same speed when we zoom in and zoom out"):** on a picture wider than the 4:3 the
+//! map on its screen is drawn at its zoom across the whole picture and ends where its own picture ends
+//! (`draw_map_across`), and it is drawn at the view's scroll held the least it must for the map and the picture to lie
+//! one within the other (`held_scroll`): narrower than the picture, the map lies whole in it; wider, it fills it, never
+//! a strip past the map's edge. So the whole map is the 4:3 as ever, and it widens with the zoom itself, step for step,
+//! in and out alike. Its marks and Harry's arrow are drawn at the same scroll. Drawing only: the view, the zoom and their
+//! limits are the game's; Widescreen Off draws as ever.
+//!
 //! Draws: the game links its draws into the screen's numbered lists (the map at 4, the markings at 3, Harry's arrow and
 //! the floor arrows at 2, the closing frames at 0), each drawn last-linked first, from the far list to list 0. `Links`
 //! keeps them in that order and adds them to the canvas at the picture's layer (in front of the 3D picture, behind
@@ -292,12 +301,12 @@ pub fn update(w: &mut World, s: &mut Services<'_>) {
         }
         READ => read_floor(w, s),
         CLOSE => {
-            let (scroll_x, scroll_y) = (scroll(w, w.paper_map.view_x), scroll(w, w.paper_map.view_y));
-            let scale = scale(w);
+            let (scale, half) = (scale(w), drawn_half(w));
+            let (scroll_x, scroll_y) = (held_scroll(scroll(w, w.paper_map.view_x), scale, half), scroll(w, w.paper_map.view_y));
             let map = w.paper_map.map as i32;
             draw_harry(w, &mut links, map, scroll_x, scroll_y, scale);
             draw_markings(w, &mut links, SET_MARKS, map, 0, 0, scroll_x, scroll_y, scale);
-            draw_map(w, &mut links, scroll_x, scroll_y, scale);
+            draw_map_across(w, &mut links, scroll_x, scroll_y, scale, half);
             if fade::faded_out(w) {
                 let previous = w.states.previous;
                 if previous == GameState::InGame || previous == GameState::LoadMapScreen {
@@ -369,14 +378,15 @@ fn read_floor(w: &mut World, s: &mut Services<'_>) {
 fn show(w: &mut World, s: &mut Services<'_>, links: &mut Links) {
     let p = &w.paper_map;
     let (scroll_x, scroll_y) = if p.view_x < 0 { (0, 0) } else { (scroll(w, p.view_x), scroll(w, p.view_y)) };
-    let scale = scale(w);
+    let (scale, half) = (scale(w), drawn_half(w));
+    let scroll_x = held_scroll(scroll_x, scale, half);
     let map = w.paper_map.map as i32;
     let harry = draw_harry(w, links, map, scroll_x, scroll_y, scale);
     draw_markings(w, links, SET_MARKS, map, 0, 0, scroll_x, scroll_y, scale);
     if fade::fade_idle(w) && !w.paper_map.zoomed_in && w.paper_map.zoom as i32 == ONE {
         draw_floor_arrows(w, links, map);
     }
-    draw_map(w, links, scroll_x, scroll_y, scale);
+    draw_map_across(w, links, scroll_x, scroll_y, scale, half);
 
     let (pressed, _) = buttons(w);
     let controls = w.options.controls;
@@ -856,8 +866,30 @@ pub fn draw_markings(
 /// Draws the map at the scroll and scale: the part of the paper map's picture that shows, from the screen's left and
 /// top edges; the music is paused meanwhile (the rule half, whether or not the picture is in).
 pub fn draw_map(w: &mut World, links: &mut Links, scroll_x: u16, scroll_y: u16, scale: u16) {
+    draw_map_across(w, links, scroll_x, scroll_y, scale, SCREEN_HALF);
+}
+
+/// `draw_map` on a picture `half` of the screen's units each side of its middle (`drawn_half`): past the game's
+/// 160, the map's picture drawn on past the screen's edges at the same zoom, up to the picture's edges or its own
+/// (`map_span`).
+fn draw_map_across(w: &mut World, links: &mut Links, scroll_x: u16, scroll_y: u16, scale: u16, half: i32) {
     w.sound.requests.music_flags |= crate::play::MUSIC_PAUSE;
     let Some(tex) = map_texture(w) else { return };
+    let (src, [left, top, right, bottom]) = map_span(scroll_x, scroll_y, scale, half);
+    links.link(MAP_LIST, Blend::Opaque, PAPER_MAP, Shape::Picture {
+        tex,
+        src,
+        dst: corners(left, top, right, bottom),
+        tint: Tint::NONE,
+    });
+}
+
+/// The map's texels drawn at the scroll and scale and where they go (left, top, right, bottom, the screen's units from
+/// its middle), on a picture `half` of those units each side of the middle. The game's own: the screen's width of the
+/// map from the scroll. Wider (Widescreen): texel u of the map lies at -160 + (u - scroll) x ONE / scale as on the
+/// screen, and each side ends at the picture's edge (the texel there, nearest) or at the map's own edge, whichever
+/// comes first.
+fn map_span(scroll_x: u16, scroll_y: u16, scale: u16, half: i32) -> (Rect, [i32; 4]) {
     let scale = scale as i32;
     // The map's pixels shown across, and its rows down (two picture rows and two screen lines each).
     let across = mul_q12(scale, 320);
@@ -865,12 +897,54 @@ pub fn draw_map(w: &mut World, links: &mut Links, scroll_x: u16, scroll_y: u16, 
     let src = Rect { x: scroll_x as i32, y: scroll_y as i32 * 2, width: across, height: down * 2 };
     let right = -160 + across * ONE / scale;
     let bottom = -240 + down * 2 * ONE / scale;
-    links.link(MAP_LIST, Blend::Opaque, PAPER_MAP, Shape::Picture {
-        tex,
-        src,
-        dst: corners(-160, -240, right, bottom),
-        tint: Tint::NONE,
-    });
+    if half <= SCREEN_HALF {
+        return (src, [-160, -240, right, bottom]);
+    }
+    let (scroll, units) = (f64::from(scroll_x), f64::from(ONE) / f64::from(scale));
+    let at = |u: f64| -160.0 + (u - scroll) * units;
+    let texel = |x: f64| scroll + (x + 160.0) / units;
+    let edge = f64::from(half);
+    let (u0, left) = if at(0.0) < -edge { (texel(-edge).round() as i32, -half) } else { (0, at(0.0).round() as i32) };
+    let (u1, right) = if at(f64::from(MAP_COLUMNS)) > edge {
+        (texel(edge).round() as i32, half)
+    } else {
+        (MAP_COLUMNS, at(f64::from(MAP_COLUMNS)).round() as i32)
+    };
+    (Rect { x: u0, width: u1 - u0, ..src }, [left, -240, right, bottom])
+}
+
+/// The map's picture's texels across (each paper map's picture is 320 x 480: `draw_still`), and half the screen's
+/// units across.
+const MAP_COLUMNS: i32 = 320;
+const SCREEN_HALF: i32 = 160;
+
+/// Half the picture's width in the map screen's units (its columns), each side of its middle, for the drawing alone: the
+/// game's 160, or with Widescreen on half the columns the picture shows across on the map's screen
+/// (engine::picture `shown_columns`), whole and taken out to the picture's edge (never short of it).
+fn drawn_half(w: &World) -> i32 {
+    let [width, height] = w.screen_size;
+    let columns = engine::picture::shown_columns(&w.picture, width, height, [MAP_SCREEN.width, MAP_SCREEN.height]);
+    ((columns / 2.0).ceil() as i32).max(SCREEN_HALF)
+}
+
+/// The scroll across the map is drawn at (texels): the view's `scroll_x` held the least it must for the map at
+/// `scale` and a picture `half` of the screen's units each side of the middle to lie one within the other. While the
+/// map is narrower than the picture it lies whole in it; once wider it fills it, never a strip past its edge. A
+/// picture no wider than the screen (`half` 160), and the whole map: the view's own. For the drawing alone: the view,
+/// the zoom and their limits are the game's.
+fn held_scroll(scroll_x: u16, scale: u16, half: i32) -> u16 {
+    if half <= SCREEN_HALF {
+        return scroll_x;
+    }
+    let (scale, one) = (i64::from(scale), i64::from(ONE));
+    // In texels times ONE: the scroll that puts the map's left end at the picture's left edge, and the one that puts
+    // its right end at the picture's right edge. Between them (in whole texels) the two lie one within the other.
+    let left = i64::from(half - SCREEN_HALF) * scale;
+    let right = i64::from(MAP_COLUMNS) * one - i64::from(half + SCREEN_HALF) * scale;
+    let low = -(-left.min(right)).div_euclid(one);
+    let high = left.max(right).div_euclid(one);
+    // (Where the map is as wide as the picture to within a texel, no whole texel does: the nearer of the two.)
+    i64::from(scroll_x).clamp(low.min(high), low.max(high)) as u16
 }
 
 /// Draws the paper map's picture whole as a still picture over the screen at brightness `level` (128 its own): its
@@ -1481,5 +1555,67 @@ mod tests {
         assert_eq!(get("paper_map.arrow"), Some(Value::List(vec![Value::Int(33), Value::Int(-28), Value::Int(0)])));
         w.states.game_state = GameState::InGame;
         assert!(names(&w).is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod widescreen {
+    use super::*;
+
+    /// The zoom's values as the screen steps it, in (from the whole map) and out (from zoomed in).
+    fn zooms() -> Vec<i32> {
+        let inward = (0..).map(|n| (ONE - n * ZOOM_STEP).max(0)).take_while(|&z| z > 0).chain([0]);
+        let outward = (0..).map(|n| (n * ZOOM_STEP).min(ONE)).take_while(|&z| z < ONE).chain([ONE]);
+        inward.chain(outward).collect()
+    }
+
+    /// `scroll` and `scale` at zoom `zoom`.
+    fn at(zoom: i32, view: i32) -> (u16, u16) {
+        ((view.wrapping_sub(mul_q12(zoom, view)) as u32 >> 12) as u16, ((zoom >> 1) + ONE / 2) as u16)
+    }
+
+    /// Widescreen Off (or a picture no wider than the 4:3): the view's own scroll at every zoom and view; and on any
+    /// wider picture the whole map is drawn exactly as on the 4:3.
+    #[test]
+    fn the_four_three_and_the_whole_map_as_ever() {
+        for zoom in zooms() {
+            for view in (0..=VIEW_X_MOST).step_by(ONE as usize / 4) {
+                let (scroll, scale) = at(zoom, view);
+                assert_eq!(held_scroll(scroll, scale, SCREEN_HALF), scroll);
+            }
+        }
+        let whole = map_span(0, 0, ONE as u16, SCREEN_HALF);
+        assert_eq!(whole, (Rect { x: 0, y: 0, width: 320, height: 480 }, [-160, -240, 160, 240]));
+        for half in SCREEN_HALF..=320 {
+            assert_eq!(held_scroll(0, ONE as u16, half), 0, "half {half}");
+            assert_eq!(map_span(0, 0, ONE as u16, half), whole, "half {half}");
+        }
+    }
+
+    /// On a wider picture, at every zoom and view: each side of the map ends at the picture's edge or at the map's own
+    /// edge inside it; the map wider than the picture by a texel fills it (zoomed in: always, the view at the map's
+    /// edges too), narrower by a texel it lies whole in it.
+    #[test]
+    fn the_map_and_the_picture_one_within_the_other() {
+        for half in [161, 175, 192, 193, 214, 240, 300] {
+            for zoom in zooms() {
+                for view in (0..=VIEW_X_MOST).step_by(ONE as usize / 4) {
+                    let (scroll, scale) = at(zoom, view);
+                    let held = held_scroll(scroll, scale, half);
+                    let (src, [left, _, right, _]) = map_span(held, 0, scale, half);
+                    let case = format!("half {half} zoom {zoom} view {view}: scroll {scroll} held {held} src {src:?} {left}..{right}");
+                    assert!(src.x >= 0 && src.x + src.width <= MAP_COLUMNS && src.width > 0, "{case}");
+                    assert!(left == -half || (src.x == 0 && left > -half), "{case}");
+                    assert!(right == half || (src.x + src.width == MAP_COLUMNS && right < half), "{case}");
+                    let wider = f64::from(MAP_COLUMNS) - f64::from(2 * half) * f64::from(scale) / f64::from(ONE);
+                    if wider >= 1.0 || zoom == 0 {
+                        assert_eq!((left, right), (-half, half), "fills: {case}");
+                    } else if wider <= -1.0 {
+                        assert_eq!((src.x, src.width), (0, MAP_COLUMNS), "whole: {case}");
+                    }
+                }
+            }
+        }
     }
 }

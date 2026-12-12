@@ -7,6 +7,9 @@
 
 mod controls;
 mod direct;
+pub mod exact;
+mod exact_notes;
+pub(crate) use exact_notes::silence_all as silence_all_original;
 mod notes;
 mod pitch;
 mod tick;
@@ -22,8 +25,8 @@ pub use volume::{send_all, set_master_volume, set_mono};
 pub use tick::{set_auto_key_off, set_reverb_depth, set_reverb_type};
 pub use controls::{restore_envelopes, save_envelopes};
 pub use direct::{
-    DirectNote, ToneNote, change_voice, cut_voice, key_off as direct_key_off, key_off_voice, key_on as direct_key_on,
-    key_on_tone, key_on_voice, voice_pitch,
+    DirectNote, KeyedOn, ToneNote, change_voice, cut_voice, key_off as direct_key_off, key_off_voice, key_on as direct_key_on,
+    key_on_tone, key_on_voice, read_back, voice_pitch,
 };
 
 use engine::Services;
@@ -32,6 +35,11 @@ use crate::World;
 
 pub fn run_ticks(world: &mut World, services: &mut Services<'_>) {
     tick::run_ticks(world, services)
+}
+
+/// One tick of the song player (Original's timer runs its own).
+pub fn tick_once(world: &mut World, services: &mut Services<'_>) {
+    tick::one_tick(world, services)
 }
 
 /// The song player's pitch (the pitch table's 4096 units) as the mixer's plain rate.

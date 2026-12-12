@@ -478,6 +478,14 @@ impl engine::loads::Drawing for Reader {
         self.ask_kind(kind, name, By::Loads);
     }
 
+    /// A mesh, a 3D picture or a skeleton asked for the drawing alone (the farther drawing's chunks): read as one the
+    /// drawing names itself, nothing waiting for it.
+    fn ask_drawn(&self, name: &str) {
+        if let Some(kind) = kind_of(name) {
+            self.ask_kind(kind, name, By::Drawing);
+        }
+    }
+
     fn settle(&self, deadline: Duration) -> usize {
         let (out, all) = self.wait(deadline, |a| a.for_loads);
         if !all {

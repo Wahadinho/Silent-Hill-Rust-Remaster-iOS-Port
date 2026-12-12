@@ -281,6 +281,9 @@ pub fn set_auto_key_off(w: &mut World, mode: i16) {
 /// finds one so (each check counts in its `playing`), it is keyed off and freed, and the sound effects forget it
 /// (Version 1's audio/seq/driver.rs:229-251): a change meant for a sound that has ended finds no voice.
 fn auto_key_off(w: &mut World, services: &mut Services<'_>) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::auto_key_off(w);
+    }
     let v = &mut w.sound.voices;
     if v.key_off_mode != 0 {
         return;

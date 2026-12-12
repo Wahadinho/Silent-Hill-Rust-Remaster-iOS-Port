@@ -706,6 +706,7 @@ pub fn step_pool(w: &mut World, f: &Frame, i: usize, ground: Ground<'_>) -> bool
         return true;
     }
     let last = w.view.see_view(corners[3]);
+    // (The game's own screen, whatever the picture's shape: the opacity it keeps is the game's state.)
     if last.x.unsigned_abs() > 200 || last.y.unsigned_abs() > 160 {
         return true;
     }

@@ -50,7 +50,7 @@ pub(super) fn release(v: &mut Voices, services: &mut Services<'_>, vo: usize) {
 }
 
 /// Sets up channel `owner`'s portamento for a new note `note` (from its last note); the note the pitch starts from.
-fn start_portamento(v: &mut Voices, owner: Owner, note: u8) -> u16 {
+pub(super) fn start_portamento(v: &mut Voices, owner: Owner, note: u8) -> u16 {
     let channel = v.channel(owner);
     if channel.portamento == 0 {
         channel.portamento_depth = 0;
@@ -81,6 +81,9 @@ fn start_portamento(v: &mut Voices, owner: Owner, note: u8) -> u16 {
 /// still sounding there glides on without a new key on), with the tone's sample, envelope, volumes and pitch, the
 /// channel's vibrato, tremolo and random pitch, and its reverb (the tone's, or the channel's).
 pub(super) fn key_on(w: &mut World, services: &mut Services<'_>, song: usize, number: u8, note: u8, velocity: u8) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::key_on(w, services, song, number, note, velocity);
+    }
     let owner = Owner::Song { song, number };
     let song_bank = w.songs.songs.list.get(song).map_or(-1, |s| s.bank);
     let (song_left, song_right) = w.songs.songs.list.get(song).map_or((127, 127), |s| (s.left_volume, s.right_volume));
@@ -147,43 +150,7 @@ pub(super) fn key_on(w: &mut World, services: &mut Services<'_>, song: usize, nu
         voice.tone_pan = tone.pan;
         voice.velocity = velocity;
 
-        voice.vibrato.depth = 0;
-        if channel.vibrato.depth != 0 {
-            let s = &mut voice.vibrato;
-            s.phase = 0;
-            s.wait_count = 0;
-            s.rise_count = 0;
-            s.wait = channel.vibrato.wait;
-            s.speed = channel.vibrato.speed;
-            s.rise_step = channel.vibrato.rise_step;
-            s.depth = channel.vibrato.depth;
-            s.rise = channel.vibrato.rise;
-            s.flag = channel.vibrato.flag;
-        }
-        voice.vibrato.depth_now = 0;
-        voice.vibrato.out = 0;
-        voice.tremolo.depth = 0;
-        if channel.tremolo.depth != 0 {
-            let s = &mut voice.tremolo;
-            s.phase = 0;
-            s.wait_count = 0;
-            s.rise_count = 0;
-            s.wait = channel.tremolo.wait;
-            s.speed = channel.tremolo.speed;
-            s.rise_step = channel.tremolo.rise_step;
-            s.depth = channel.tremolo.depth;
-            s.rise = channel.tremolo.rise;
-            s.flag = channel.tremolo.flag;
-        }
-        voice.tremolo.depth_now = 0;
-        voice.tremolo.out = 0;
-        voice.random_depth = 0;
-        if channel.random_speed != 0 {
-            voice.random_offset = channel.random_offset;
-            voice.random_speed = channel.random_speed;
-            voice.random_count = channel.random_count;
-            voice.random_depth = channel.random_depth;
-        }
+        take_swings(voice, &channel);
 
         volume::compute(v, song_bank, w.songs.songs.list.get(song).map_or(127, |s| s.master_volume), vo);
         let voice = v.voices[vo];
@@ -229,6 +196,9 @@ pub(super) fn key_on(w: &mut World, services: &mut Services<'_>, song: usize, nu
 /// Lets go of note `note` on song `song`'s channel `number`: each voice playing it is keyed off with its tone's
 /// release (with the pedal down, marked to be keyed off when the pedal comes up).
 pub(super) fn key_off(w: &mut World, services: &mut Services<'_>, song: usize, number: u8, note: u8) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::key_off(w, song, number, note);
+    }
     let owner = Owner::Song { song, number };
     let v = &mut w.sound.voices;
     for vo in 0..v.voices.len() {
@@ -247,31 +217,16 @@ pub(super) fn key_off(w: &mut World, services: &mut Services<'_>, song: usize, n
 /// Silences song `song`'s voices and resets its 16 channels (volume, expression 127, pan and bend 64, no effects,
 /// the song's bank): its voices' volumes 0, their effects cleared, each cut. (The song's tracks are the reader's.)
 pub fn silence_song(w: &mut World, services: &mut Services<'_>, song: usize) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::silence_song(w, song);
+    }
     let v = &mut w.sound.voices;
     for vo in 0..v.voices.len() {
         if v.voices[vo].owner.song() != Some(song) {
             continue;
         }
         voices::send(v, services, Command::Volume { voice: vo, left: 0, right: 0 }, None, None);
-        let voice = &mut v.voices[vo];
-        voice.playing = 0;
-        voice.pan = 64;
-        voice.pedal = false;
-        for s in [&mut voice.vibrato, &mut voice.tremolo] {
-            s.phase = 0;
-            s.wait_count = 0;
-            s.rise_count = 0;
-            s.depth_now = 0;
-            s.depth = 0;
-            s.out = 0;
-        }
-        voice.random_offset = 0;
-        voice.random_index = 0;
-        voice.random_speed = 0;
-        voice.random_count = 0;
-        voice.random_depth = 0;
-        voice.bend_used = 64;
-        voice.bend_at_key_on = 64;
+        silence_voice(&mut v.voices[vo]);
         cut(v, services, vo);
     }
     for number in 0..16 {
@@ -282,6 +237,9 @@ pub fn silence_song(w: &mut World, services: &mut Services<'_>, song: usize) {
 /// Silences everything: every song's voices and channels, then every voice silenced and cut, and the direct
 /// channel reset.
 pub fn silence_all(w: &mut World, services: &mut Services<'_>) {
+    if w.sound.voices.exact.is_some() {
+        return super::exact_notes::silence_all(w);
+    }
     let songs = w.songs.songs.list.len().max(w.sound.voices.channels.len().div_ceil(16));
     for song in 0..songs {
         silence_song(w, services, song);
@@ -296,7 +254,33 @@ pub fn silence_all(w: &mut World, services: &mut Services<'_>) {
         voice.bend_at_key_on = 64;
         cut(v, services, vo);
     }
-    let c = &mut v.direct;
+    reset_direct(&mut v.direct);
+}
+
+/// A voice of a song silenced: not playing, pan 64, no pedal, no swings or random pitch, bend 64.
+pub(super) fn silence_voice(voice: &mut super::voices::Voice) {
+    voice.playing = 0;
+    voice.pan = 64;
+    voice.pedal = false;
+    for s in [&mut voice.vibrato, &mut voice.tremolo] {
+        s.phase = 0;
+        s.wait_count = 0;
+        s.rise_count = 0;
+        s.depth_now = 0;
+        s.depth = 0;
+        s.out = 0;
+    }
+    voice.random_offset = 0;
+    voice.random_index = 0;
+    voice.random_speed = 0;
+    voice.random_count = 0;
+    voice.random_depth = 0;
+    voice.bend_used = 64;
+    voice.bend_at_key_on = 64;
+}
+
+/// The direct channel reset as silencing everything leaves it.
+pub(super) fn reset_direct(c: &mut super::voices::Channel) {
     c.volume = 127;
     c.pan = 64;
     c.bend = 64;
@@ -306,6 +290,48 @@ pub fn silence_all(w: &mut World, services: &mut Services<'_>) {
     c.right_volume = 127;
     c.modulation = 0;
     c.portamento = 0;
+}
+
+/// A voice keyed on takes its channel's vibrato, tremolo and random pitch (when the channel has them); its swings
+/// start from nothing.
+pub(super) fn take_swings(voice: &mut super::voices::Voice, channel: &super::voices::Channel) {
+        voice.vibrato.depth = 0;
+        if channel.vibrato.depth != 0 {
+            let s = &mut voice.vibrato;
+            s.phase = 0;
+            s.wait_count = 0;
+            s.rise_count = 0;
+            s.wait = channel.vibrato.wait;
+            s.speed = channel.vibrato.speed;
+            s.rise_step = channel.vibrato.rise_step;
+            s.depth = channel.vibrato.depth;
+            s.rise = channel.vibrato.rise;
+            s.flag = channel.vibrato.flag;
+        }
+        voice.vibrato.depth_now = 0;
+        voice.vibrato.out = 0;
+        voice.tremolo.depth = 0;
+        if channel.tremolo.depth != 0 {
+            let s = &mut voice.tremolo;
+            s.phase = 0;
+            s.wait_count = 0;
+            s.rise_count = 0;
+            s.wait = channel.tremolo.wait;
+            s.speed = channel.tremolo.speed;
+            s.rise_step = channel.tremolo.rise_step;
+            s.depth = channel.tremolo.depth;
+            s.rise = channel.tremolo.rise;
+            s.flag = channel.tremolo.flag;
+        }
+        voice.tremolo.depth_now = 0;
+        voice.tremolo.out = 0;
+        voice.random_depth = 0;
+        if channel.random_speed != 0 {
+            voice.random_offset = channel.random_offset;
+            voice.random_speed = channel.random_speed;
+            voice.random_count = channel.random_count;
+            voice.random_depth = channel.random_depth;
+        }
 }
 
 /// Note `note` keyed on by a song's event (the mod's `note_on`).

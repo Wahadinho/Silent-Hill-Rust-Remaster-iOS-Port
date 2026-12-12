@@ -109,6 +109,9 @@ impl Default for Title {
 pub struct OptionsScreen {
     pub main_chosen: i32,
     pub main_before: i32,
+    /// The main list's first row shown (it moves with the chosen row as the Graphics page's: options.rs
+    /// `main_first_shown`).
+    pub main_first: i32,
     pub extra_chosen: i32,
     pub extra_before: i32,
     pub highlight_time: i32,

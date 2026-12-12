@@ -56,7 +56,7 @@ const OPTIONS_STEPS: &[&str] = &[
     "leave_extra",
 ];
 const MAIN_ENTRIES: &[&str] =
-    &["exit", "brightness", "controller", "screen_position", "vibration", "auto_load", "bgm_volume", "sfx_volume"];
+    &["exit", "brightness", "graphics", "controller", "screen_position", "vibration", "speaker", "auto_load", "sound", "bgm_volume", "sfx_volume"];
 const EXTRA_ENTRIES: &[&str] =
     &["weapon_control", "blood_colour", "view_control", "retreat_turn", "walk_run", "auto_aim", "view_mode", "ammo"];
 /// The buttons by the translation's names, in its order.
@@ -532,7 +532,7 @@ mod tests {
         // Options at its main screen, the music's entry chosen; a state the translation does not name.
         w.states.game_state = GameState::Options;
         w.states.steps[0] = 1;
-        w.options_screen.main_chosen = 6;
+        w.options_screen.main_chosen = 9;
         let next: Vec<String> = m.frame(1.0, &values(&w)).into_iter().map(|f| f.0).collect();
         assert_eq!(next, ["game_state=options", "options.step=main_options", "options.main_chosen=bgm_volume"]);
         assert_eq!(game_state(GameState::DebugMoviePlayer), Value::Text("state_17".into()));

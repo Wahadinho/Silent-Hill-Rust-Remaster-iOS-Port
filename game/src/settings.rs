@@ -111,6 +111,36 @@ pub(crate) fn read_touch_pad(o: &mut Options, settings: &Settings) {
     set_touch_pad(o, actions);
 }
 
+/// The Options' Speaker row (the owner, Dec 11): `controller.speaker=off` silences the controller's own speaker; on
+/// when the file has none or says anything else.
+const SPEAKER_KEY: &str = "controller.speaker";
+
+/// The controller's speaker as the settings file keeps it: silenced (the World's `speaker_off`).
+pub fn speaker_off(settings: &Settings) -> bool {
+    settings.get(SPEAKER_KEY).is_some_and(|v| v.trim() == "off")
+}
+
+/// The Speaker row's line: `on` or `off`.
+fn speaker_key(w: &World) -> &'static str {
+    if w.speaker_off { "off" } else { "on" }
+}
+
+/// The Options' Sound row (the owner, Dec 12: "version 1 is way superior"): the original's sound (the console's way of
+/// reading voices and streams between their samples) with `sound=original`; Clear (ours, the sound of every version
+/// before) when the file has none or says anything else. Clear is where a new player starts (the owner, Dec 13: "put
+/// it on clear as the default", after a door's sound played on wrongly with Original: docs/notes/differences-from-the-original.md).
+const SOUND_KEY: &str = "sound";
+
+/// The original's sound as the settings file keeps it (the World's `sound_original`).
+pub fn sound_original(settings: &Settings) -> bool {
+    settings.get(SOUND_KEY).is_some_and(|v| v.trim() == "original")
+}
+
+/// The Sound row's line: `clear` or `original`.
+fn sound_key(w: &World) -> &'static str {
+    if w.sound_original { "original" } else { "clear" }
+}
+
 /// Where keeping the options stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptOptions {
@@ -147,7 +177,7 @@ pub(crate) fn keep_at_once(w: &mut World) {
 /// menus, Nov 15: Version 1 kept its settings as they changed). On the Options screen a change is written once it has
 /// stood still for `SETTLE_FRAMES`; leaving the Options screen or the save screen writes at once what is left (the
 /// original lost all of them at the next start, a bug fixed). With them go Black Level's settings, HDR's and the
-/// Graphics & Music page's (the picture's and the window's full screen), each in its own keys (the keys SH Studio
+/// Graphics page's (the picture's and the window's full screen), each in its own keys (the keys SH Studio
 /// writes). An ending's unlock or a tip seen is written at once (`keep_at_once`). A demo's never. A change the file did not take (a failed write: logged) waits in the settings and is
 /// written with the next change, or tried again at the next moment.
 pub fn keep_options(w: &mut World, settings: &mut Settings) {
@@ -176,7 +206,7 @@ pub fn keep_options(w: &mut World, settings: &mut Settings) {
     {
         eprintln!("[settings] the game's Options still not written into the settings file: {e}");
     }
-    // Black Level's rows (the Brightness screen), HDR's rows and the Graphics & Music page's: the keys whose settings
+    // Black Level's rows (the Brightness screen), HDR's rows and the Graphics page's: the keys whose settings
     // differ from what the file gives.
     let file_black_level = BlackLevel::from_settings(settings);
     let gone = w.black_level.gone_keys(&file_black_level);
@@ -195,6 +225,15 @@ pub fn keep_options(w: &mut World, settings: &mut Settings) {
     let readout = w.window.readout.key();
     if settings.get("readout").map_or("off", str::trim) != readout {
         ours.push(("readout".into(), readout.into()));
+    }
+    // The Options' Speaker row: `controller.speaker=on` (as when the file has none) or `off`.
+    if settings.get(SPEAKER_KEY).map_or("on", str::trim) != speaker_key(w) {
+        ours.push((SPEAKER_KEY.into(), speaker_key(w).into()));
+    }
+    // The Options' Sound row: `sound=clear` (as when the file has none) or `original`; without Original's data set
+    // (Clear plays, the row stands) the player's choice is left as the file has it.
+    if sound::original::can_play(w) && settings.get(SOUND_KEY).map_or("clear", str::trim) != sound_key(w) {
+        ours.push((SOUND_KEY.into(), sound_key(w).into()));
     }
     // Its Side: `readout.side=right` (as when the file has none) or `left`.
     let side = w.window.readout_side.key();
@@ -462,6 +501,28 @@ mod tests {
         }
         assert_eq!(settings.get("readout"), Some("full"), "the Readout row kept");
         assert_eq!(engine::window::Readout::from_settings(&settings), w.window.readout, "and read back");
+        assert_eq!(settings.get("controller.speaker"), None, "the Speaker On, as a file with no line: none written");
+        assert!(!speaker_off(&settings));
+        w.speaker_off = true;
+        for _ in 0..=SETTLE_FRAMES {
+            keep_options(&mut w, &mut settings);
+        }
+        assert_eq!(settings.get("controller.speaker"), Some("off"), "the Speaker row kept");
+        assert!(speaker_off(&settings), "and read back");
+        assert_eq!(w.options.vibration, Options::default().vibration, "the game's own options untouched");
+        assert_eq!(settings.get("sound"), None, "without Original's data set (Clear plays) the player's choice is left as the file has it");
+        w.sound.original_set = Some(Default::default());
+        for _ in 0..=SETTLE_FRAMES {
+            keep_options(&mut w, &mut settings);
+        }
+        assert_eq!(settings.get("sound"), None, "the Sound row's Clear, as a file with no line: none written");
+        assert!(!sound_original(&settings), "and read back");
+        w.sound_original = true;
+        for _ in 0..=SETTLE_FRAMES {
+            keep_options(&mut w, &mut settings);
+        }
+        assert_eq!(settings.get("sound"), Some("original"), "the Sound row's Original kept");
+        assert!(sound_original(&settings), "and read back");
         assert_eq!(settings.get("readout.side"), None, "Right, as a file with no line: none written");
         w.window.readout_side = engine::window::Side::Left;
         for _ in 0..=SETTLE_FRAMES {

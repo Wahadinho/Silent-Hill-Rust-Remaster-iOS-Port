@@ -44,6 +44,15 @@ impl Drawing for WithTheirFiles {
     fn settle(&self, deadline: std::time::Duration) -> usize {
         self.drawing.settle(deadline)
     }
+
+    /// A record read for the drawing alone (the farther drawing's chunks): every record of its file the drawing draws,
+    /// asked for the drawing alone too.
+    fn ask_drawn(&self, name: &str) {
+        match self.data.sources.get(name).and_then(|file| self.drawn_of_file.get(file)) {
+            Some(drawn) => drawn.iter().for_each(|record| self.drawing.ask_drawn(record)),
+            None => self.drawing.ask_drawn(name),
+        }
+    }
 }
 
 /// `drawing` told of each load as the whole file it is made from: every record of that file it draws.

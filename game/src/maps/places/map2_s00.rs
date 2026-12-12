@@ -1807,16 +1807,61 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     if cell_now != cell(14, 25) {
         objects::show_by_flag(w, &models, OBJECTS);
     }
-    match cell_now {
-        _ if cell_now == cell(14, 25) => {
-            let [_, _, axle, axle_back] = st(w).axle_models;
-            let turn = [0, 0, st(w).axle_turn];
-            map::add_object(w, axle, AXLE_PLACES[1], turn);
-            map::add_object(w, axle_back, AXLE_PLACES[1], turn);
-            objects::show_by_flag(w, &models, OBJECTS);
-            let save_point = st(w).save_point_model;
-            map::add_object(w, save_point, SAVE_POINT_AT_ANTIQUE.0, SAVE_POINT_AT_ANTIQUE.1);
+    // The fixed things each drawn from its cells, and outdoors from the cells beside them too while the ground under
+    // them is drawn (decision FARTHER, objects::drawn_from); the rules below keep Harry's own cell.
+    if objects::drawn_from(w, AXLE_PLACES[1], objects::in_cells(&[cell(14, 25)])) {
+        let [_, _, axle, axle_back] = st(w).axle_models;
+        let turn = [0, 0, st(w).axle_turn];
+        map::add_object(w, axle, AXLE_PLACES[1], turn);
+        map::add_object(w, axle_back, AXLE_PLACES[1], turn);
+    }
+    if cell_now == cell(14, 25) {
+        objects::show_by_flag(w, &models, OBJECTS);
+    }
+    if objects::drawn_from(w, SAVE_POINT_AT_ANTIQUE.0, objects::in_cells(&[cell(14, 25)])) {
+        let save_point = st(w).save_point_model;
+        map::add_object(w, save_point, SAVE_POINT_AT_ANTIQUE.0, SAVE_POINT_AT_ANTIQUE.1);
+    }
+    if objects::drawn_from(w, AXLE_PLACES[0], objects::in_cells(&[cell(21, 13), cell(21, 14), cell(22, 14), cell(22, 13)])) {
+        let [axle, axle_back, ..] = st(w).axle_models;
+        let turn = [0, 0, st(w).axle_turn];
+        map::add_object(w, axle, AXLE_PLACES[0], turn);
+        map::add_object(w, axle_back, AXLE_PLACES[0], turn);
+    }
+    if objects::drawn_from(w, DOOR_PLACE, objects::in_cells(&[cell(9, 13)])) {
+        let door_model = st(w).door_model;
+        let turn = [0, st(w).door_turn, 0];
+        map::add_object(w, door_model, DOOR_PLACE, turn);
+        if !flag(w, RESERVOIR_CHAIN_GONE) {
+            if !flag(w, RESERVOIR_CHAIN_HIT) {
+                for model in st(w).chain_models {
+                    map::add_object(w, model, CHAIN_PLACES[0], [0, 0, 0]);
+                }
+            } else {
+                let [a, b, c, d] = st(w).broken_chain_models;
+                let turn = [0, st(w).door_turn, 0];
+                map::add_object(w, a, CHAIN_PLACES[1], turn);
+                map::add_object(w, b, CHAIN_PLACES[1], turn);
+                map::add_object(w, c, CHAIN_PLACES[0], [0, 0, 0]);
+                map::add_object(w, d, CHAIN_PLACES[0], [0, 0, 0]);
+            }
         }
+    }
+    if objects::drawn_from(w, SAVE_POINT_AT_ECLIPSE.0, objects::in_cells(&[cell(19, 22), cell(20, 22)])) {
+        let models = st(w).lock_models;
+        for (i, (_, y, open)) in LOCKS.into_iter().enumerate() {
+            if !flag(w, open) {
+                map::add_object(w, models[i], [LOCKS_AT[0], y, LOCKS_AT[1]], [0, 0, 0]);
+            }
+        }
+        let save_point = st(w).save_point_model;
+        map::add_object(w, save_point, SAVE_POINT_AT_ECLIPSE.0, SAVE_POINT_AT_ECLIPSE.1);
+    }
+    if objects::drawn_from(w, SAVE_POINT_AT_CHURCH.0, objects::in_cells(&[cell(19, 24), cell(20, 24)])) {
+        let save_point = st(w).save_point_model;
+        map::add_object(w, save_point, SAVE_POINT_AT_CHURCH.0, SAVE_POINT_AT_CHURCH.1);
+    }
+    match cell_now {
         _ if [cell(21, 13), cell(21, 14), cell(22, 14), cell(22, 13)].contains(&cell_now) => {
             if cell_now == cell(21, 13) {
                 if flag(w, BRIDGE_TRIGGER) {
@@ -1828,10 +1873,6 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
                     triggers |= 1 << 1;
                 }
             }
-            let [axle, axle_back, ..] = st(w).axle_models;
-            let turn = [0, 0, st(w).axle_turn];
-            map::add_object(w, axle, AXLE_PLACES[0], turn);
-            map::add_object(w, axle_back, AXLE_PLACES[0], turn);
             if !flag(w, BRIDGE_DOWN) {
                 triggers |= 1 << 3;
             }
@@ -1840,39 +1881,6 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
             } else {
                 set_story_flag(w, MARK_61);
             }
-        }
-        _ if cell_now == cell(9, 13) => {
-            let door_model = st(w).door_model;
-            let turn = [0, st(w).door_turn, 0];
-            map::add_object(w, door_model, DOOR_PLACE, turn);
-            if !flag(w, RESERVOIR_CHAIN_GONE) {
-                if !flag(w, RESERVOIR_CHAIN_HIT) {
-                    for model in st(w).chain_models {
-                        map::add_object(w, model, CHAIN_PLACES[0], [0, 0, 0]);
-                    }
-                } else {
-                    let [a, b, c, d] = st(w).broken_chain_models;
-                    let turn = [0, st(w).door_turn, 0];
-                    map::add_object(w, a, CHAIN_PLACES[1], turn);
-                    map::add_object(w, b, CHAIN_PLACES[1], turn);
-                    map::add_object(w, c, CHAIN_PLACES[0], [0, 0, 0]);
-                    map::add_object(w, d, CHAIN_PLACES[0], [0, 0, 0]);
-                }
-            }
-        }
-        _ if cell_now == cell(19, 22) || cell_now == cell(20, 22) => {
-            let models = st(w).lock_models;
-            for (i, (_, y, open)) in LOCKS.into_iter().enumerate() {
-                if !flag(w, open) {
-                    map::add_object(w, models[i], [LOCKS_AT[0], y, LOCKS_AT[1]], [0, 0, 0]);
-                }
-            }
-            let save_point = st(w).save_point_model;
-            map::add_object(w, save_point, SAVE_POINT_AT_ECLIPSE.0, SAVE_POINT_AT_ECLIPSE.1);
-        }
-        _ if cell_now == cell(19, 24) || cell_now == cell(20, 24) => {
-            let save_point = st(w).save_point_model;
-            map::add_object(w, save_point, SAVE_POINT_AT_CHURCH.0, SAVE_POINT_AT_CHURCH.1);
         }
         _ => {}
     }
@@ -1904,8 +1912,6 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
             requests::update_with_falloff(w, s, MACHINERY, MACHINERY_FAR, 128, q12(16.0), 0);
         }
         if !flag(w, ROCK_DRILL_TAKEN) {
-            let model = st(w).rock_drill_model;
-            map::add_object(w, model, ROCK_DRILL.1, ROCK_DRILL.2);
             set_story_flag(w, ROCK_DRILL_NEAR);
         } else {
             clear_story_flag(w, ROCK_DRILL_NEAR);
@@ -1914,8 +1920,16 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
         st(w).bridge_sound = 0;
         requests::stop(w, s, MACHINERY);
     }
+    if !flag(w, ROCK_DRILL_TAKEN) && objects::drawn_from(w, ROCK_DRILL.1, objects::in_cells(&[cell(22, 25)])) {
+        let model = st(w).rock_drill_model;
+        map::add_object(w, model, ROCK_DRILL.1, ROCK_DRILL.2);
+    }
     // The lighting.
     update_lighting(w, cell_now);
+    if !flag(w, CHAINSAW_TAKEN) && objects::drawn_from(w, CHAINSAW.1, objects::in_cells(&[cell(13, 13), cell(14, 13)])) {
+        let model = st(w).chainsaw_model;
+        map::add_object(w, model, CHAINSAW.1, CHAINSAW.2);
+    }
     if flag(w, MARK_BRADBURY_CROSS) && flag(w, MARK_BACHMAN_CROSS) && flag(w, MARK_ELROY_CROSS) {
         set_story_flag(w, MARK_BOTTOM_RIGHT_COMBO);
     }
@@ -1955,8 +1969,6 @@ fn update_lighting(w: &mut World, cell_now: i32) {
         }
     } else if cell_now == cell(13, 13) || cell_now == cell(14, 13) {
         if !flag(w, CHAINSAW_TAKEN) {
-            let model = st(w).chainsaw_model;
-            map::add_object(w, model, CHAINSAW.1, CHAINSAW.2);
             set_story_flag(w, CHAINSAW_NEAR);
         } else {
             clear_story_flag(w, CHAINSAW_NEAR);

@@ -102,9 +102,15 @@ pub fn init_world_objects(w: &mut World, _s: &mut Services<'_>) {
 pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     w.map.physics.clear_flag_bits(0xFFFF);
     let [x, _, z] = w.harry.position;
-    if (crate::maps::harry_in_chunk(x, -3) || crate::maps::harry_in_chunk(x, -4)) && crate::maps::harry_in_chunk(z, 3) {
+    // KIDN04 drawn from the chunks beside its own too while the ground under it is drawn (decision FARTHER); solid
+    // only in its own.
+    let kidn04_gate = |x, z| (crate::maps::harry_in_chunk(x, -3) || crate::maps::harry_in_chunk(x, -4)) && crate::maps::harry_in_chunk(z, 3);
+    let kidn04_at = [-0x7_7CD4, q12(5.0), 0x6_BDC6];
+    if objects::drawn_from(w, kidn04_at, kidn04_gate) {
         let kidn04 = st(w).kidn04_model;
-        map::add_object(w, kidn04, [-0x7_7CD4, q12(5.0), 0x6_BDC6], [0, 0, 0]);
+        map::add_object(w, kidn04, kidn04_at, [0, 0, 0]);
+    }
+    if kidn04_gate(x, z) {
         w.map.physics.set_flag_bits(crate::physics::FLAG_OBJECTS);
     }
     if crate::maps::harry_in_chunk(x, -3) && crate::maps::harry_in_chunk(z, -2) {
@@ -122,7 +128,7 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
     let fan = st(w).fan_model;
     let mut place: Vector = [0; 3];
     let mut rotation: [i16; 3] = [0; 3];
-    let in_cell = crate::maps::harry_in_chunk(x, 2) && objects::in_chunk(z, 0, 0, -1, 1);
+    let in_cell = |x, z| crate::maps::harry_in_chunk(x, 2) && objects::in_chunk(z, 0, 0, -1, 1);
     for i in 0..16usize {
         match i {
             0 => place = [q12(53.211), q12(-2.375), q12(32.5)],
@@ -139,7 +145,7 @@ pub fn update_world_objects(w: &mut World, s: &mut Services<'_>) {
         let angle = &mut st(w).fan_angles[i];
         *angle = if i < 7 { angle.wrapping_sub(turn as u16) } else { angle.wrapping_add(turn as u16) };
         rotation[0] = *angle as i16;
-        if in_cell {
+        if objects::drawn_from(w, place, in_cell) {
             map::add_object(w, fan, place, rotation);
         }
         balance = balance.wrapping_add(requests::stereo_balance(w, place));

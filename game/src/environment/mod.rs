@@ -19,7 +19,7 @@ mod view;
 mod weather;
 
 pub use fog::{Fog, RAMP_STEPS, toward};
-pub use light::{NO_LIGHT, POINT_LIGHT, SPOTLIGHT, WorldLight, aim, screen_brightness};
+pub use light::{NO_LIGHT, POINT_LIGHT, SPOTLIGHT, LightReach, WorldLight, aim, screen_brightness};
 pub use presets::{
     Attachment, BRIGHTNESS_ON, DARK, Environment, FLASH_PRESET, FLASHLIGHT_ALLOWED, FLASHLIGHT_OFF, LENS_FLARE_ON, Lighting,
     Transition, USE_LIGHTER, blend, progress,

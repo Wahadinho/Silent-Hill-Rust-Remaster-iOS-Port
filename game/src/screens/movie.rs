@@ -208,6 +208,7 @@ fn begin(w: &mut World, s: &mut Services<'_>, name: &'static str) {
     fade::init_screen(w, s.canvas, MOVIE_SCREEN);
     let read_held = w.input.pads.first().map(|p| p.held).unwrap_or_default();
     let load = Some(s.loads.request::<MovieRecord>(&format!("{}/{name}", MovieRecord::KIND)));
+    crate::sound::drive::movie_ask(w, s, name);
     let pictures = s.loads.stream(
         move |place| MoviePicture::name(name, place),
         move |picture: MoviePicture| match picture.texels() {
@@ -226,6 +227,7 @@ fn begin(w: &mut World, s: &mut Services<'_>, name: &'static str) {
 /// true on the frame it ends (the second frame after its last picture's hold: the screen cleared at the first).
 pub fn own_frame(w: &mut World, s: &mut Services<'_>, pads: &[PadFrame]) -> bool {
     fade::clear_screen(w, s.canvas);
+    crate::sound::drive::movie_frame(w, s);
     if w.movie.playing {
         w.movie.count = w.clock.passed.saturating_sub(w.movie.since).min(u32::MAX as u64) as u32;
     }
@@ -344,6 +346,9 @@ fn start(w: &mut World, s: &mut Services<'_>) -> bool {
     w.movie.playing = true;
     w.movie.since = w.clock.passed;
     w.movie.count = 0;
+    // With Sound: Original, the drive reads the movie and its sound's sectors go to Original's stream (drive.rs).
+    let name = w.movie.name;
+    crate::sound::drive::movie_start(w, s, name);
     if let Some(mixer) = s.mixer {
         // Given to the mixer the first time this movie plays; every later play starts the one the mixer keeps.
         let name = w.movie.name;
@@ -402,6 +407,15 @@ fn draw(w: &mut World, s: &mut Services<'_>, record: &MovieRecord) {
     let Some(frame) = w.movie.pictured.and_then(|at| record.frames.get(at)) else { return };
     let height = frame.height as i32;
     let src = Rect { x: 0, y: 0, width: frame.width as i32, height };
+    // Widescreen's Zoom Movies (the owner's idea, Dec 11): the film as wide as the picture, its shape kept, centred: its
+    // top and bottom past the screen's. Else, and under Widescreen On, whole on the 4:3, black beside it.
+    let columns = w.drawn_columns();
+    if w.picture.widescreen == engine::picture::Widescreen::ZoomMovies && columns > src.width {
+        let tall = (height * columns + src.width / 2) / src.width.max(1);
+        let (x, y) = ((src.width - columns) / 2, (SCREEN_ROWS - tall) / 2);
+        fade::draw_picture_sized(s.canvas, tex, src, Rect { x, y, width: columns, height: tall });
+        return;
+    }
     fade::draw_picture(w, s.canvas, tex, src, 0, (SCREEN_ROWS - height) / 2);
 }
 
@@ -411,6 +425,7 @@ fn halt(w: &mut World, s: &mut Services<'_>, hold: u32) {
     if let (Some(mixer), Some(id)) = (s.mixer, w.movie.sound.take()) {
         mixer.stop_stream(id, When(0));
     }
+    crate::sound::drive::movie_stop(w, s);
     w.movie.end = Some(End::Stopped { done: w.movie.count.saturating_add(hold) });
 }
 

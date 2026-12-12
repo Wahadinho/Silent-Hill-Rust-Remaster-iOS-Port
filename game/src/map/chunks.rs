@@ -15,7 +15,14 @@
 //! What the camera sees of them is the graphics card's: the console's box cull (groups past 25 m, the screen's edges)
 //! is gone.
 //!
-//! Every read goes through the game's file queue, so a wait for the queue waits for it too. The maths, branches, order
+//! The drawing goes farther than the game's own (decision FARTHER, the owner's, Dec 10: things drawn from about twice as
+//! far, the fog and the dark untouched): each group shows while the camera's point is inside its areas grown by 8 m
+//! (the streets' own 8 m margin round their 8 m pieces doubled), and outdoors the chunks around the camera's point that
+//! no active chunk holds are read for the drawing alone (`Drawn`, `Loads::request_drawn`: never the file queue, never
+//! waited for). The game's rules read none of it: the active chunks, their states, the file queue and every wait stay
+//! the game's own.
+//!
+//! Every read of the game's own goes through the game's file queue, so a wait for the queue waits for it too. The maths, branches, order
 //! and values are the translation's (port/v2/native/src/world/chunks.rs, gfx/world.rs, gfx/view.rs); the state is ours.
 //!
 //! Units: world places in 1/4096 metre, chunk places and the chunks' own data in 1/256 metre (a world place `>> 4`).
@@ -32,6 +39,7 @@ use crate::physics::{Placed, Under};
 use crate::records::chunks::{Chunk, Group, grid_place};
 use crate::records::models::Models;
 use crate::records::pictures3d::{self, Pictures3d};
+use crate::environment::LightReach;
 use crate::{GameData, World};
 
 use super::glows::{self, Glows};
@@ -62,6 +70,7 @@ const CHUNK: i32 = 10240;
 const DRAW_CELL: i32 = 2048;
 
 /// The cells of a chunk on each side.
+#[cfg(test)]
 const CELLS: i32 = 5;
 
 /// How near the camera's point a chunk must be for the drawing to wait for it: 4.5 metres (1/256 metre).
@@ -69,6 +78,10 @@ const NEEDED_NOW: i32 = 1152;
 
 /// A metre (1/4096 metre): the padding outdoors.
 const METRE: i32 = 4096;
+
+/// How much farther the drawing reaches than the game's own (decision FARTHER): every group's areas grown by 8 metres,
+/// so a street piece (8 m, its area 8 m past it) is drawn from 16 m instead of 8 (1/256 metre).
+const FARTHER: i32 = DRAW_CELL;
 
 
 /// How many chunks map kind `kind` keeps active at once: the game's own number for each kind (the town, the other
@@ -298,6 +311,23 @@ pub struct Chunks {
     pictures: HashMap<String, Picture>,
     /// The lamps' glows' places, picture and meshes, made once.
     pub(super) glows: Glows,
+    /// The chunks read for the drawing alone (decision FARTHER).
+    drawn: Vec<Drawn>,
+    /// The surfaces carried on past their end for the wide picture's sides (map/carried.rs): the drawing's alone.
+    carried: super::carried::Carried,
+}
+
+/// A chunk read for the drawing alone (decision FARTHER): outdoors, a chunk of the 3 x 3 around the camera's point's
+/// that no active chunk holds. Its grid place and file, its read (`Loads::request_drawn`), and once in, its name and its
+/// groups (with their areas and glows). Nothing of it reaches the game's rules.
+#[derive(Clone, Debug)]
+struct Drawn {
+    x: i32,
+    z: i32,
+    file: i32,
+    load: Option<LoadId>,
+    name: String,
+    groups: Option<Arc<Vec<Group>>>,
 }
 
 impl Default for Chunks {
@@ -320,6 +350,8 @@ impl Default for Chunks {
             index: None,
             pictures: HashMap::new(),
             glows: Glows::default(),
+            drawn: Vec::new(),
+            carried: super::carried::Carried::default(),
         }
     }
 }
@@ -562,7 +594,11 @@ pub fn init_chunks(w: &mut World, s: &mut Services<'_>) {
     }
     let (index_entry, index, pictures) = (c.index_entry, c.index.take(), std::mem::take(&mut c.pictures));
     let glows = std::mem::take(&mut c.glows);
-    *c = Chunks { index_entry, index, pictures, glows, ..Chunks::default() };
+    // (The drawing's own chunks kept: one being read is let go once it is in, one another map does not want dropped.)
+    let drawn = std::mem::take(&mut c.drawn);
+    // (And the surfaces carried on: made once, their names lasting.)
+    let carried = std::mem::take(&mut c.carried);
+    *c = Chunks { index_entry, index, pictures, glows, drawn, carried, ..Chunks::default() };
 }
 
 /// Sets the map kind `kind`: its tag, its global library (none: keep the one there), how many chunks are active at
@@ -686,6 +722,7 @@ pub fn set_grid_file(w: &mut World, _s: &mut Services<'_>, file: i32, x: i32, z:
 /// and sets up each active chunk read; then the pictures their materials are drawn with, and their meshes sent to the
 /// GPU once those are in.
 pub fn keep_loaded(w: &mut World, s: &mut Services<'_>, x0: i32, z0: i32, x1: i32, z1: i32) {
+    let wide = w.picture.widescreen.on();
     let World { map, files, data, .. } = w;
     let super::Map { chunks: c, objects, .. } = map;
     let items = &mut objects.items;
@@ -710,6 +747,59 @@ pub fn keep_loaded(w: &mut World, s: &mut Services<'_>, x0: i32, z0: i32, x1: i3
     }
     update_pictures(c, items, files, s.loads);
     glows::update(&mut c.glows, files, s.loads);
+    keep_drawn(c, files, data, s.loads);
+    // (The surfaces carried on past their end, of the chunks around: a hole mended always, a piece for the wide
+    // picture's sides with Widescreen on alone.)
+    let Chunks { active, drawn, carried, .. } = c;
+    let around = active.iter().filter_map(|a| a.kept.as_ref()).map(|k| k.name.as_str()).chain(drawn.iter().filter(|d| d.groups.is_some()).map(|d| d.name.as_str()));
+    super::carried::keep(carried, around, s.loads, wide);
+}
+
+/// The chunks read for the drawing alone kept (decision FARTHER): outdoors, each chunk of the map's grid in the 3 x 3
+/// around the camera's point's chunk that no active chunk holds is read (`Loads::request_drawn`: never the file queue,
+/// never waited for), its groups kept once in; one no longer wanted is dropped (one still being read, once it is in).
+/// Indoors none: only the camera's chunk is drawn there, the game's own.
+fn keep_drawn(c: &mut Chunks, files: &Queue, data: &GameData, loads: &mut Loads) {
+    // Wanted: outdoors, in the 3 x 3, in the grid, and no active chunk there drawn (one being read is drawn from here
+    // until it is).
+    let wanted = |c: &Chunks, x: i32, z: i32| -> Option<i32> {
+        let held = (0..c.active.len()).any(|i| c.active[i].x == x && c.active[i].z == z && drawable(c, files, i));
+        if !c.exterior || (x - c.camera_chunk_x).abs() > 1 || (z - c.camera_chunk_z).abs() > 1 || held {
+            return None;
+        }
+        c.grid.get(&(x, z)).copied()
+    };
+    // Those in: their groups taken (or let go when no longer wanted).
+    for i in 0..c.drawn.len() {
+        let d = &c.drawn[i];
+        let Some(id) = d.load.filter(|&id| loads.is_done(id)) else { continue };
+        let keep = wanted(c, d.x, d.z) == Some(d.file);
+        let d = &mut c.drawn[i];
+        d.load = None;
+        if keep {
+            d.groups = loads.take::<Chunk>(id).map(|chunk| Arc::new(chunk.groups));
+        } else {
+            loads.let_go(id);
+        }
+    }
+    let kept: Vec<Drawn> = std::mem::take(&mut c.drawn).into_iter().filter(|d| d.load.is_some() || wanted(c, d.x, d.z) == Some(d.file)).collect();
+    c.drawn = kept;
+    if !c.exterior {
+        return;
+    }
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let (x, z) = (c.camera_chunk_x.wrapping_add(dx), c.camera_chunk_z.wrapping_add(dz));
+            let Some(file) = wanted(c, x, z) else { continue };
+            // (Not read twice: one the game reads already is its own.)
+            if is_active(c, x, z) || c.drawn.iter().any(|d| d.x == x && d.z == z && d.file == file) {
+                continue;
+            }
+            let name = usize::try_from(file).ok().and_then(|f| data.files.get(f)).map_or_else(String::new, |f| f.name.clone());
+            let load = Some(loads.request_drawn::<Chunk>(&chunk_record(data, file)));
+            c.drawn.push(Drawn { x, z, file, load, name, groups: None });
+        }
+    }
 }
 
 /// Sets up active chunk `i` once read: its data kept, its own library apart, each instance's model found in its own
@@ -1041,41 +1131,140 @@ fn clear_unused_pictures(c: &mut Chunks, items: &ItemModels) {
     }
 }
 
-/// A room shown this step: the active chunk in place `slot`, and its groups shown (the game's group numbers).
+/// A room shown this step: its chunk's grid place, the active chunk it is (its place among them; none: a chunk read for
+/// the drawing alone, decision FARTHER), and its groups shown (the game's group numbers).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ShownRoom {
-    pub(super) slot: usize,
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) slot: Option<usize>,
     pub(super) groups: Vec<u16>,
+    /// The groups whose lamp glows are handed: those the areas show, or all shown where everything is seen (decision
+    /// REACH: a glow, lit by itself, is not drawn farther in the dark than the areas reach).
+    pub(super) glowing: Vec<u16>,
 }
 
-/// The rooms shown this step: the ready active chunks the camera's point is in (all outdoors, its own indoors), once
-/// the global library is set up or there is none, each with the groups its cell of the point names (the nearest cell
-/// when outside) whose areas hold the point.
-pub(super) fn shown_chunks(c: &Chunks, files: &Queue) -> Vec<ShownRoom> {
+/// Whether active chunk `i` can be drawn: read, set up and its meshes made (decision FARTHER: one away from both
+/// points, its materials let go by the game's rule, is drawn too; nothing of it is let go on the card).
+fn drawable(c: &Chunks, files: &Queue, i: usize) -> bool {
+    let a = &c.active[i];
+    a.entry.state(files) >= READ && a.kept.as_ref().is_some_and(|k| k.library.made)
+}
+
+/// The rooms shown this step, once the global library is set up or there is none: the active chunks that can be drawn
+/// (all outdoors, the camera's indoors), each with the groups whose areas, grown by `FARTHER`, hold the camera's point,
+/// and those the step's light lets be seen (`seen`, decision REACH); then, outdoors, the chunks read for the drawing
+/// alone at places no active chunk drawn holds, each with any group shown (decision FARTHER).
+pub(super) fn shown_chunks(c: &Chunks, files: &Queue, seen: LightReach) -> Vec<ShownRoom> {
     let state = c.global.entry.state(files);
     if state == READING || !(state == NO_ENTRY || (state == READ && c.global.library.is_some())) {
         return Vec::new();
     }
-    (0..c.active.len())
-        .filter(|&i| chunk_state(c, files, i) >= Readiness::Ready && in_camera_chunk(c, &c.active[i]))
-        .filter_map(|slot| Some(ShownRoom { slot, groups: shown_groups(&c.active[slot], c.camera_x, c.camera_z)? }))
-        .collect()
+    let mut rooms: Vec<ShownRoom> = (0..c.active.len())
+        .filter(|&i| drawable(c, files, i) && in_camera_chunk(c, &c.active[i]))
+        .filter_map(|slot| {
+            let a = &c.active[slot];
+            // (A chunk with no cells is not drawn, as the game's own cell lookup finds none.)
+            let kept = a.kept.as_ref().filter(|k| !k.chunk.cells.is_empty())?;
+            let (groups, glowing) = shown_groups(&kept.chunk.groups, a.x, a.z, c.camera_x, c.camera_z, seen);
+            // (One away from both points, not ready by the game's rule, is handed only with a group shown.)
+            let ready = chunk_state(c, files, slot) >= Readiness::Ready;
+            (ready || !groups.is_empty()).then_some(ShownRoom { x: a.x, z: a.z, slot: Some(slot), groups, glowing })
+        })
+        .collect();
+    if c.exterior {
+        for d in &c.drawn {
+            let Some(groups) = &d.groups else { continue };
+            if rooms.iter().any(|r| r.x == d.x && r.z == d.z) {
+                continue;
+            }
+            let (groups, glowing) = shown_groups(groups, d.x, d.z, c.camera_x, c.camera_z, seen);
+            if !groups.is_empty() {
+                rooms.push(ShownRoom { x: d.x, z: d.z, slot: None, groups, glowing });
+            }
+        }
+    }
+    rooms
 }
 
-/// The groups of chunk `a` shown from (`x`, `z`) (1/4096 metre): those its cell of the point names (the nearest cell
-/// when outside) with the point inside one of their areas.
-fn shown_groups(a: &Active, x: i32, z: i32) -> Option<Vec<u16>> {
-    let kept = a.kept.as_ref()?;
-    let (left, near) = (a.x.wrapping_mul(CHUNK), a.z.wrapping_mul(CHUNK));
-    let (px, pz) = ((x >> 4).wrapping_sub(left) as i16, (z >> 4).wrapping_sub(near) as i16);
-    let list = kept.chunk.cells.get(cell_index(a.x, a.z, x, z))?;
-    let shown = list
-        .groups
-        .iter()
-        .filter(|&&g| kept.chunk.groups.get(g as usize).is_some_and(|group| in_area(group, px, pz)))
-        .map(|&g| g as u16)
+/// The groups of the chunk at grid place (`cx`, `cz`) shown from (`x`, `z`) (1/4096 metre): those with the point inside
+/// one of their areas grown by `FARTHER` (decision FARTHER), and those the step's light lets be seen (`seen_by_light`,
+/// decision REACH); and of them the ones whose glows are handed (`ShownRoom::glowing`). (The game's cells list, for
+/// each 8 m cell, exactly the groups whose areas reach into it: a filter of the same areas, which the grown areas reach
+/// past.)
+fn shown_groups(groups: &[Group], cx: i32, cz: i32, x: i32, z: i32, seen: LightReach) -> (Vec<u16>, Vec<u16>) {
+    let (left, near) = (cx.wrapping_mul(CHUNK), cz.wrapping_mul(CHUNK));
+    let (px, pz) = ((x >> 4).wrapping_sub(left), (z >> 4).wrapping_sub(near));
+    let by_areas: Vec<u16> = (0..groups.len()).filter(|&g| in_area(&groups[g], px, pz)).map(|g| g as u16).collect();
+    if seen == LightReach::Areas {
+        return (by_areas.clone(), by_areas);
+    }
+    let shown: Vec<u16> = (0..groups.len())
+        .filter(|&g| by_areas.contains(&(g as u16)) || seen_by_light(groups[g].min_x, groups[g].max_x, groups[g].min_z, groups[g].max_z, left, near, seen))
+        .map(|g| g as u16)
         .collect();
-    Some(shown)
+    let glowing = if seen == LightReach::Everywhere { shown.clone() } else { by_areas };
+    (shown, glowing)
+}
+
+/// Whether the box on the ground from (`min_x`, `min_z`) to (`max_x`, `max_z`) in the chunk whose corner is at
+/// (`left`, `near`) (all 1/256 metre) is seen by the step's light (decision REACH): everywhere, or any of it within the
+/// light's reach of the light on the ground (the game's own box of a group, the one its box cull tested).
+fn seen_by_light(min_x: i16, max_x: i16, min_z: i16, max_z: i16, left: i32, near: i32, seen: LightReach) -> bool {
+    match seen {
+        LightReach::Areas => false,
+        LightReach::Everywhere => true,
+        LightReach::Within { x, z, reach } => {
+            // (How far the light is outside the box along one axis: none when within its sides.)
+            let gap = |at: i32, corner: i32, min: i16, max: i16| {
+                let (low, high) = (corner.wrapping_add(min as i32), corner.wrapping_add(max as i32));
+                i64::from(low.wrapping_sub(at).max(at.wrapping_sub(high)).max(0))
+            };
+            let (gx, gz) = (gap(x, left, min_x, max_x), gap(z, near, min_z, max_z));
+            gx * gx + gz * gz <= i64::from(reach) * i64::from(reach)
+        }
+    }
+}
+
+/// The groups of the chunk at grid place (`x`, `z`), from the active chunk at place `slot` or the chunk read there for
+/// the drawing alone, with the chunk's name.
+fn room_groups<'a>(c: &'a Chunks, room: &ShownRoom) -> Option<(&'a str, &'a [Group])> {
+    match room.slot {
+        Some(slot) => {
+            let a = c.active.get(slot).filter(|a| a.x == room.x && a.z == room.z)?;
+            let kept = a.kept.as_ref()?;
+            Some((&kept.name, &kept.chunk.groups))
+        }
+        None => {
+            let d = c.drawn.iter().find(|d| d.x == room.x && d.z == room.z && d.groups.is_some())?;
+            Some((&d.name, d.groups.as_deref()?))
+        }
+    }
+}
+
+impl Chunks {
+    /// Whether the map kind is outdoors.
+    pub fn exterior(&self) -> bool {
+        self.exterior
+    }
+
+    /// Whether a thing lying at (`x`, `z`) (1/4096 metre) is within the farther drawing's reach (decision FARTHER):
+    /// outdoors, the camera's point inside the 8 m street piece it lies on grown as a piece's area is (8 m, and
+    /// `FARTHER`), or that piece seen by the step's light (`seen`, decision REACH), so it is drawn while the ground
+    /// under it is. Indoors never.
+    pub fn within_farther_reach(&self, x: i32, z: i32, seen: LightReach) -> bool {
+        if !self.exterior {
+            return false;
+        }
+        let margin = DRAW_CELL + FARTHER;
+        let piece = |thing: i32| (thing >> 4).div_euclid(DRAW_CELL).wrapping_mul(DRAW_CELL);
+        let near = |thing: i32, point: i32| {
+            let p = point >> 4;
+            piece(thing).wrapping_sub(margin) < p && p < piece(thing).wrapping_add(DRAW_CELL + margin)
+        };
+        (near(x, self.camera_x) && near(z, self.camera_z))
+            || seen_by_light(0, DRAW_CELL as i16, 0, DRAW_CELL as i16, piece(x), piece(z), seen)
+    }
 }
 
 /// Where the chunk at grid place (`x`, `z`) stands in the world (its mesh placed whole there, unturned).
@@ -1087,19 +1276,21 @@ pub fn chunk_world(x: i32, z: i32) -> engine::scene::Transform {
 /// kinds 0 and 1 of each group shown (drawn as the glows' tables' kinds 1 and 2).
 pub(super) fn hand_over(w: &World, rooms: &[ShownRoom], scene: &mut engine::scene::Frame) {
     let c = &w.map.chunks;
+    // (A surface carried on is handed only into a picture wider than the game's screen, with Widescreen on.)
+    let wide = w.picture.widescreen.on() && w.drawn_columns() > w.view.screen.width as i32;
     for room in rooms {
-        let Some(a) = c.active.get(room.slot) else { continue };
-        let Some(kept) = &a.kept else { continue };
-        let (left, near) = (a.x.wrapping_mul(CHUNK), a.z.wrapping_mul(CHUNK));
-        let world = chunk_world(a.x, a.z);
+        let Some((name, groups)) = room_groups(c, room) else { continue };
+        let (left, near) = (room.x.wrapping_mul(CHUNK), room.z.wrapping_mul(CHUNK));
+        let world = chunk_world(room.x, room.z);
         scene.hand_room(engine::scene::Room {
-            id: meshes::room_id(a.x, a.z),
-            mesh: meshes::room_mesh(&kept.name),
+            id: meshes::room_id(room.x, room.z),
+            mesh: meshes::room_mesh(name),
             world,
             groups: room.groups.clone(),
         });
-        for &g in &room.groups {
-            let Some(group) = kept.chunk.groups.get(g as usize) else { continue };
+        super::carried::hand_over(&c.carried, name, room.x, room.z, &room.groups, wide, scene);
+        for &g in &room.glowing {
+            let Some(group) = groups.get(g as usize) else { continue };
             for (n, glow) in group.glows.iter().enumerate() {
                 if glow.kind == 0 || glow.kind == 1 {
                     let point = [
@@ -1107,7 +1298,7 @@ pub(super) fn hand_over(w: &World, rooms: &[ShownRoom], scene: &mut engine::scen
                         (glow.y as i32) << 4,
                         (glow.z as i32).wrapping_add(near) << 4,
                     ];
-                    let id = |quad| meshes::glow_id(a.x, a.z, g as usize, n, quad);
+                    let id = |quad| meshes::glow_id(room.x, room.z, g as usize, n, quad);
                     glows::hand_over(scene, &c.glows, &w.data.tables3d.glows, glow.kind as usize + 1, point, &w.light, &w.view, &id);
                 }
             }
@@ -1117,15 +1308,18 @@ pub(super) fn hand_over(w: &World, rooms: &[ShownRoom], scene: &mut engine::scen
 
 /// The cell of chunk (`cx`, `cz`) the point (`x`, `z`) (1/4096 metre) is in, the nearest one when outside: its place
 /// in the chunk's cells (z * 5 + x).
+#[cfg(test)]
 fn cell_index(cx: i32, cz: i32, x: i32, z: i32) -> usize {
     let cell = |v: i32| (if v >= 0 { v / DRAW_CELL } else { v.wrapping_sub(DRAW_CELL - 1) / DRAW_CELL }).clamp(0, CELLS - 1);
     let (left, near) = (cx.wrapping_mul(CHUNK), cz.wrapping_mul(CHUNK));
     (cell((z >> 4).wrapping_sub(near)) * CELLS + cell((x >> 4).wrapping_sub(left))) as usize
 }
 
-/// Whether the point (`x`, `z`) in its chunk (1/256 metre) is inside one of `group`'s areas.
-fn in_area(group: &Group, x: i16, z: i16) -> bool {
-    group.areas.iter().any(|area| area.min_x < x && x < area.max_x && area.min_z < z && z < area.max_z)
+/// Whether the point (`x`, `z`) in its chunk (1/256 metre) is inside one of `group`'s areas grown by `FARTHER`.
+fn in_area(group: &Group, x: i32, z: i32) -> bool {
+    group.areas.iter().any(|area| {
+        (area.min_x as i32 - FARTHER) < x && x < (area.max_x as i32 + FARTHER) && (area.min_z as i32 - FARTHER) < z && z < (area.max_z as i32 + FARTHER)
+    })
 }
 
 #[cfg(test)]
@@ -1474,7 +1668,8 @@ mod tests {
             let world = engine::scene::Transform::from_256ths(IDENTITY, [-CHUNK, 0, 3 * CHUNK]);
             let room = engine::scene::Room { id: meshes::room_id(-1, 3), mesh: "meshes/THRFF03".into(), world, groups: vec![0] };
             assert_eq!(handed(&w).rooms, [room]);
-            // Far from both points: its materials released, not ready, not shown.
+            // Far from both points: its materials released, not ready, and none of its groups reaching the camera's
+            // point (decision FARTHER: an away chunk is drawn while a group's grown areas hold it): not shown.
             keep_loaded(&mut w, s, q(300), q(300), q(300), q(300));
             let i = w.map.chunks.active.iter().position(|a| a.x == -1 && a.z == 3).unwrap();
             assert!(!w.map.chunks.is_ready(&w.files, i));
@@ -1673,4 +1868,224 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// (Draw distance trial, data check; run with SH_RECORDS=<the converted records> and --ignored.) Each chunk's cell
+    /// lists, against its groups' areas: every group whose area reaches into a cell is listed by it (missed), and every
+    /// group a cell lists reaches into it (extra). Printed per map tag.
+    #[test]
+    #[ignore]
+    fn cells_list_the_groups_whose_areas_reach_them() {
+        let Some(dir) = std::env::var_os("SH_RECORDS") else { return };
+        let dir = std::path::PathBuf::from(dir).join("chunks");
+        let mut by_tag: std::collections::BTreeMap<String, [usize; 6]> = Default::default();
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        names.sort();
+        for path in names {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(chunk) = engine::named::decode::<Chunk>(&bytes) else { continue };
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            let tag: String = stem[..stem.len().saturating_sub(4)].to_string();
+            let e = by_tag.entry(tag).or_default();
+            e[0] += 1;
+            e[1] += chunk.groups.len();
+            for (ci, cell) in chunk.cells.iter().enumerate() {
+                let (cx, cz) = ((ci as i32 % CELLS) * DRAW_CELL, (ci as i32 / CELLS) * DRAW_CELL);
+                for (g, group) in chunk.groups.iter().enumerate() {
+                    let reaches = group.areas.iter().any(|a| (a.min_x as i32) < cx + DRAW_CELL && cx < a.max_x as i32 && (a.min_z as i32) < cz + DRAW_CELL && cz < a.max_z as i32);
+                    let listed = cell.groups.0.contains(&(g as u32));
+                    if reaches && !listed { e[2] += 1; }
+                    if listed && !reaches { e[3] += 1; }
+                    if listed { e[4] += 1; }
+                }
+            }
+            let one_tile = chunk.groups.iter().filter(|g| g.areas.len() == 1 && {
+                let a = &g.areas[0];
+                (a.min_x as i32, a.max_x as i32, a.min_z as i32, a.max_z as i32) == (g.min_x as i32 - DRAW_CELL, g.max_x as i32 + DRAW_CELL, g.min_z as i32 - DRAW_CELL, g.max_z as i32 + DRAW_CELL)
+            }).count();
+            e[5] += one_tile;
+        }
+        for (tag, [chunks, groups, missed, extra, listed, margin8]) in by_tag {
+            eprintln!("{tag}: chunks {chunks}, groups {groups}, listed {listed}, missed {missed}, extra {extra}, groups with one area exactly 8 m past their bounds {margin8}");
+        }
+    }
+
+
+    /// (Draw distance trial, data check; SH_RECORDS and --ignored.) Each place's map kind, its tag and whether it is
+    /// outdoors.
+    #[test]
+    #[ignore]
+    fn places_and_their_kinds() {
+        let Some(dir) = std::env::var_os("SH_RECORDS") else { return };
+        let data = GameData::read(std::path::Path::new(&dir)).unwrap();
+        for m in &data.maps.maps {
+            let kind = usize::try_from(m.kind).ok().and_then(|k| data.maps.kinds.get(k));
+            eprintln!("PLACE {} kind {} tag {} outdoors {}", m.name, m.kind, kind.map_or("-", |k| k.tag.as_str()), kind.is_some_and(|k| k.flags & INDOORS == 0));
+        }
+    }
+
+
+    /// (Draw distance trial, data check; SH_RECORDS and --ignored.) Outdoors, the model names found in more than one
+    /// chunk's own library of a kind and not in its global library: where an object's model could be found in another
+    /// chunk than its own when looked for from Harry's place.
+    #[test]
+    #[ignore]
+    fn outdoor_models_in_two_chunks() {
+        let Some(dir) = std::env::var_os("SH_RECORDS") else { return };
+        let dir = std::path::Path::new(&dir);
+        let data = GameData::read(dir).unwrap();
+        for (k, kind) in data.maps.kinds.iter().enumerate() {
+            if kind.flags & INDOORS != 0 || kind.tag.is_empty() {
+                continue;
+            }
+            let Some((global, chunks, _)) = kind_libraries(&data, dir, k, None) else { continue };
+            let in_global = |n: &str| global.as_ref().is_some_and(|g| g.models.models.iter().any(|m| m.name == n));
+            let mut count: std::collections::BTreeMap<String, Vec<(i32, i32)>> = Default::default();
+            for (x, z, lib) in &chunks {
+                let mut names: Vec<&str> = lib.models.models.iter().map(|m| m.name.as_str()).collect();
+                names.sort();
+                names.dedup();
+                for n in names {
+                    if !in_global(n) {
+                        count.entry(n.to_string()).or_default().push((*x, *z));
+                    }
+                }
+            }
+            let twice: Vec<String> = count.iter().filter(|(_, v)| v.len() > 1).map(|(n, v)| format!("{n}x{}", v.len())).collect();
+            eprintln!("KIND {k} {}: {} names in two chunks or more: {}", kind.tag, twice.len(), twice.join(" "));
+        }
+    }
+
+
+    /// The farther drawing (decision FARTHER): a group shows while the camera's point is inside its areas grown by 8 m,
+    /// every group of the chunk (the cells no longer filter), and not a step past that.
+    #[test]
+    fn a_group_shows_from_8_metres_farther() {
+        let area = Area { min_x: 2048, max_x: 4096 + 2048, min_z: 2048, max_z: 4096 + 2048 };
+        let groups = vec![Group { areas: vec![area], ..Group::default() }, Group::default()];
+        // The point in 1/4096 metre, the chunk at grid place (0, 0); the area's own edge at x 8 m (2048), grown to 0.
+        let at = |x256: i32, z256: i32| shown_groups(&groups, 0, 0, x256 << 4, z256 << 4, LightReach::Areas).0;
+        assert_eq!(at(3000, 3000), [0]);
+        assert_eq!(at(1, 3000), [0], "inside the grown area: shown");
+        assert_eq!(at(-1, 3000), Vec::<u16>::new(), "past it: not");
+        assert_eq!(at(4096 + 2048 + 2047, 4096 + 2048 + 2047), [0]);
+        assert_eq!(at(4096 + 4096, 3000), Vec::<u16>::new());
+    }
+
+    /// A thing outdoors is within the farther drawing's reach while the camera's point is inside the grown area of the
+    /// 8 m piece it lies on (16 m past it); indoors never.
+    #[test]
+    fn things_within_the_farther_reach() {
+        let mut c = Chunks { exterior: true, ..Chunks::default() };
+        // A thing on the piece from 8 to 16 m (x and z): within reach from -8 m to 32 m along x.
+        let thing = q(10);
+        c.camera_x = q(31) + q(9) / 10;
+        c.camera_z = q(10);
+        assert!(c.within_farther_reach(thing, thing, LightReach::Areas));
+        c.camera_x = q(32) + q(1) / 10;
+        assert!(!c.within_farther_reach(thing, thing, LightReach::Areas));
+        c.camera_x = q(-7) - q(9) / 10;
+        assert!(c.within_farther_reach(thing, thing, LightReach::Areas));
+        c.camera_x = q(-8) - q(1) / 10;
+        assert!(!c.within_farther_reach(thing, thing, LightReach::Areas));
+        c.camera_x = q(10);
+        c.exterior = false;
+        assert!(!c.within_farther_reach(thing, thing, LightReach::Areas));
+    }
+
+    /// The step's light (decision REACH): with a light reaching 24 m, a group whose box lies within 24 m of the light is
+    /// shown whatever its areas, and its glows are not handed (the areas alone hand them); everywhere, every group and
+    /// its glows; the areas' own groups always.
+    #[test]
+    fn groups_seen_by_the_light() {
+        let area = Area { min_x: 0, max_x: 2048, min_z: 0, max_z: 2048 };
+        let near = Group { areas: vec![area], min_x: 0, max_x: 2048, min_z: 0, max_z: 2048, ..Group::default() };
+        // Boxes from 30 to 38 m and from 40 to 48 m along x.
+        let lit = Group { min_x: 30 * 256, max_x: 38 * 256, min_z: 0, max_z: 2048, ..Group::default() };
+        let dark = Group { min_x: 40 * 256, max_x: 48 * 256, min_z: 0, max_z: 2048, ..Group::default() };
+        let groups = vec![near, lit, dark];
+        let light = LightReach::Within { x: 8 * 256, z: 4 * 256, reach: 24 * 256 };
+        let at = |seen| shown_groups(&groups, 0, 0, 4 * 4096, 4 * 4096, seen);
+        assert_eq!(at(LightReach::Areas), (vec![0], vec![0]));
+        assert_eq!(at(light), (vec![0, 1], vec![0]));
+        assert_eq!(at(LightReach::Everywhere), (vec![0, 1, 2], vec![0, 1, 2]));
+        // A thing on the piece from 32 to 40 m: within the light's reach; on the piece from 40 m: not.
+        let c = Chunks { exterior: true, camera_x: q(4), camera_z: q(4), ..Chunks::default() };
+        assert!(c.within_farther_reach(q(33), q(4), light));
+        assert!(!c.within_farther_reach(q(41), q(4), light));
+        assert!(c.within_farther_reach(q(41), q(4), LightReach::Everywhere));
+        assert!(!Chunks { exterior: false, ..c.clone() }.within_farther_reach(q(5), q(4), LightReach::Everywhere));
+    }
+
+    /// A place's object drawn from its cell (the game's rule) and, outdoors, from the cells beside it while within the
+    /// farther drawing's reach; indoors, and out of reach, only from its own (maps::objects::drawn_from).
+    #[test]
+    fn objects_drawn_from_the_cells_beside() {
+        use crate::maps::objects::{drawn_from, in_cells, cell_at};
+        let mut w = World::new(Arc::new(data()));
+        let thing = [q(42), 0, q(10)];
+        let own = cell_at(thing[0], thing[2]);
+        // Harry 2 m west of the 40 m line, in the cell beside; the camera's point 6 m ahead of him, toward it.
+        w.harry.position = [q(38), 0, q(10)];
+        w.map.chunks.exterior = true;
+        w.map.chunks.camera_x = q(44);
+        w.map.chunks.camera_z = q(10);
+        assert!(drawn_from(&w, thing, in_cells(&[own])));
+        // Out of reach: not drawn from beside.
+        w.map.chunks.camera_x = q(10);
+        assert!(!drawn_from(&w, thing, in_cells(&[own])));
+        // Indoors: only from its own cell.
+        w.map.chunks.camera_x = q(44);
+        w.map.chunks.exterior = false;
+        assert!(!drawn_from(&w, thing, in_cells(&[own])));
+        w.harry.position = [q(41), 0, q(10)];
+        assert!(drawn_from(&w, thing, in_cells(&[own])));
+    }
+
+
+    /// (Draw distance trial, data check; SH_SAVES=<a saves folder> and --ignored.) The old town's ground pick-ups near
+    /// the doghouse (flags 642 to 646) taken or not in each of the doghouse saves.
+    #[test]
+    #[ignore]
+    fn doghouse_pickups_in_the_saves() {
+        let Some(dir) = std::env::var_os("SH_SAVES") else { return };
+        for n in [8, 61, 69, 73, 74, 75, 24, 26] {
+            let Ok(bytes) = std::fs::read(std::path::Path::new(&dir).join(format!("save-{n}.save"))) else { continue };
+            let Ok(save) = crate::saves::record::Save::from_bytes(&bytes) else { eprintln!("SAVE {n}: not read"); continue };
+            let taken: Vec<String> = (642..=646).map(|f| format!("{f}:{}", if save.story_flag(f) { "taken" } else { "lying" })).collect();
+            eprintln!("SAVE {n}: {}", taken.join(" "));
+        }
+    }
+
+
+    /// (Draw distance trial; SH_SAVES, SH_SAVE_OUT and --ignored.) A copy of the doghouse save 8 with the two boxes of
+    /// handgun bullets beside its save point lying again (flags 643 and 644 cleared), written to SH_SAVE_OUT: the place
+    /// as the player first finds it, for the before-and-after pictures. His saves only read.
+    #[test]
+    #[ignore]
+    fn doghouse_save_with_the_bullets_lying() {
+        let (Some(dir), Some(out)) = (std::env::var_os("SH_SAVES"), std::env::var_os("SH_SAVE_OUT")) else { return };
+        let bytes = std::fs::read(std::path::Path::new(&dir).join("save-8.save")).unwrap();
+        let mut save = crate::saves::record::Save::from_bytes(&bytes).unwrap();
+        save.clear_story_flag(643);
+        save.clear_story_flag(644);
+        let out = std::path::Path::new(&out);
+        std::fs::create_dir_all(out).unwrap();
+        std::fs::write(out.join("save-8.save"), save.to_bytes().unwrap()).unwrap();
+        let back = crate::saves::record::Save::from_bytes(&std::fs::read(out.join("save-8.save")).unwrap()).unwrap();
+        eprintln!("WROTE save-8: 643 {} 644 {}", back.story_flag(643), back.story_flag(644));
+    }
+
+
+    /// (Draw distance trial; SH_RECORDS and --ignored.) The light presets of the dark streets: the ambient light, the
+    /// light's kind and the fog.
+    #[test]
+    #[ignore]
+    fn dark_street_presets() {
+        let Some(dir) = std::env::var_os("SH_RECORDS") else { return };
+        let data = GameData::read(std::path::Path::new(&dir)).unwrap();
+        for (i, p) in data.tables3d.light.presets.iter().enumerate() {
+            eprintln!("PRESET {i}: {p:?}");
+        }
+    }
+
 }

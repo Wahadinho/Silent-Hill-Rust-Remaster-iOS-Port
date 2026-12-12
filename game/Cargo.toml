@@ -12,6 +12,7 @@ name = "game"
 
 [dependencies]
 engine.workspace = true
+engine-sound-exact.workspace = true
 zstd = "0.14"
 
 [features]

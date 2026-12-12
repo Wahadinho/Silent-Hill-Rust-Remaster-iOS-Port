@@ -28,6 +28,8 @@ pub enum Trash {
     Stream(Arc<StreamPcm>),
     Reverb(Arc<Ready>),
     Events(Vec<Event>),
+    /// Original's samples a step brought (device.rs), once they are in the rate match.
+    Pairs(Vec<[i16; 2]>),
 }
 
 /// What went wrong in time, counted.
@@ -183,6 +185,7 @@ impl Playing {
         let left = side(0);
         if self.pcm.stereo { (left, side(1)) } else { (left, left) }
     }
+
 }
 
 /// The renderer.
@@ -203,8 +206,9 @@ pub struct Renderer {
     stream_kernel: Arc<Kernel>,
     /// The reverb's input for a span, and the filter's taps.
     send: Vec<f32>,
-    /// The app's own voices' sound for a span (left, right in turn), added after the master volume.
+    /// The app's own voices' sound in the block (left, right in turn), added after the master volume; its length.
     own: Vec<f32>,
+    own_len: usize,
     taps: Vec<f32>,
     keep_trash: bool,
     trash: Vec<Trash>,
@@ -219,6 +223,35 @@ pub struct Renderer {
     marks: Vec<(usize, Mark)>,
     touch_until: u64,
     tone_on: bool,
+    /// A check's trace (`render_offline_traced`): each action on the output sample it was applied at, and each voice
+    /// let go once it ended (on the sample its block ended); none: no trace (the game's own sound).
+    trace: Option<Vec<String>>,
+}
+
+/// One trace line's words for an action (a sample's or a stream's sound named, not written out).
+fn traced(action: &Action) -> Option<String> {
+    Some(match action {
+        Action::Play { voice, spec, pcm } => format!(
+            "play voice={} sample={} sample_rate={} frames={} loop={} rate={} left={} right={} reverb={} envelope={:?}",
+            voice.0, spec.sample.0, pcm.rate, pcm.samples.len(), spec.loop_start.map_or(-1, |l| l as i64), spec.rate, spec.left, spec.right, spec.reverb, spec.envelope
+        ),
+        Action::SetRate { voice, rate } => format!("rate voice={} rate={rate}", voice.0),
+        Action::SetVolume { voice, left, right } => format!("volume voice={} left={left} right={right}", voice.0),
+        Action::SetReverb { voice, on } => format!("reverb_send voice={} on={on}", voice.0),
+        Action::KeyOff { voice } => format!("key_off voice={}", voice.0),
+        Action::Stop { voice } => format!("stop voice={}", voice.0),
+        Action::MarkMusic { voice } => format!("music voice={}", voice.0),
+        Action::Own { voice } => format!("own voice={}", voice.0),
+        Action::OnController { .. } | Action::Touch { .. } | Action::Tones { .. } => return None,
+        Action::Reverb { left, right, .. } => format!("reverb_depth left={left} right={right}"),
+        Action::MasterVolume { amount } => format!("master amount={amount}"),
+        Action::Mono { on } => format!("mono on={on}"),
+        Action::StartStream { stream, pcm, from, left, right } => {
+            format!("stream_start stream={} rate={} stereo={} frames={} from={from} left={left} right={right}", stream.0, pcm.rate, pcm.stereo, pcm.frames())
+        }
+        Action::SetStreamVolume { stream, left, right } => format!("stream_volume stream={} left={left} right={right}", stream.0),
+        Action::StopStream { stream } => format!("stream_stop stream={}", stream.0),
+    })
 }
 
 impl Renderer {
@@ -244,6 +277,7 @@ impl Renderer {
             stream_kernel: stream,
             send: vec![0.0; 2 * 4096],
             own: vec![0.0; 2 * 4096],
+            own_len: 0,
             taps: vec![0.0; 2 * half],
             keep_trash: false,
             trash: Vec::with_capacity(1024),
@@ -253,6 +287,7 @@ impl Renderer {
             marks: Vec::with_capacity(16),
             touch_until: 0,
             tone_on: false,
+            trace: None,
         }
     }
 
@@ -315,6 +350,11 @@ impl Renderer {
     pub fn render(&mut self, out: &mut [f32], mut music: Option<&mut [f32]>) {
         let n = out.len() / 2;
         out.fill(0.0);
+        if self.own.len() < 2 * n {
+            self.own.resize(2 * n, 0.0);
+        }
+        self.own[..2 * n].fill(0.0);
+        self.own_len = 2 * n;
         self.controller.clear();
         self.controller.resize(n, [0.0; 3]);
         self.on_controller = false;
@@ -331,6 +371,11 @@ impl Renderer {
                     self.counts.most_late = self.counts.most_late.max(here - at);
                 }
                 let event = self.steps[s].events.pop().expect("an event");
+                if let Some(t) = &mut self.trace
+                    && let Some(line) = traced(&event.action)
+                {
+                    t.push(format!("R {here} {line}"));
+                }
                 self.apply(event.action, here);
             }
             while self.steps.front().is_some_and(|s| s.events.is_empty()) {
@@ -415,7 +460,7 @@ impl Renderer {
                 if let Some(v) = voice(&mut self.voices, id) {
                     v.ended = true;
                 }
-                self.sweep();
+                self.sweep(here);
             }
             Action::MarkMusic { voice: id } => {
                 if let Some(v) = voice(&mut self.voices, id) {
@@ -451,7 +496,16 @@ impl Renderer {
             Action::Mono { on } => self.mono = on,
             Action::StartStream { stream, pcm, from, left, right } => {
                 let step = f64::from(pcm.rate) / f64::from(self.rate);
-                self.streams.push(Playing { id: stream, pcm, from: from as f64, position: from as f64, step, left, right, ended: false });
+                self.streams.push(Playing {
+                    id: stream,
+                    pcm,
+                    from: from as f64,
+                    position: from as f64,
+                    step,
+                    left,
+                    right,
+                    ended: false,
+                });
             }
             Action::SetStreamVolume { stream: id, left, right } => {
                 if let Some(s) = stream(&mut self.streams, id) {
@@ -462,7 +516,7 @@ impl Renderer {
                 if let Some(s) = stream(&mut self.streams, id) {
                     s.ended = true;
                 }
-                self.sweep();
+                self.sweep(here);
             }
         }
     }
@@ -471,6 +525,12 @@ impl Renderer {
     /// when a voice playing there sounded in it, a touch that came with the sound plays or a sine sounds.
     pub fn controller(&self) -> Option<&[[f32; 3]]> {
         self.on_controller.then_some(&self.controller[..])
+    }
+
+    /// The app's own voices' sound in the last block played (left, right in turn; a menu's sound): in that block's
+    /// output too, after the master volume; apart, for the device to put after Sound: Original's samples.
+    pub fn own(&self) -> &[f32] {
+        &self.own[..self.own_len]
     }
 
     /// What came with the sound for the grips in the last block, each at its frame in it (handed over with
@@ -488,12 +548,15 @@ impl Renderer {
         }
     }
 
-    /// Lets go of the voices and streams that ended.
-    fn sweep(&mut self) {
+    /// Lets go of the voices and streams that ended (by output sample `at`, the block's end: the trace's word).
+    fn sweep(&mut self, at: u64) {
         let mut n = 0;
         while n < self.voices.len() {
             if self.voices[n].ended {
                 let v = self.voices.remove(n);
+                if let Some(t) = &mut self.trace {
+                    t.push(format!("R {at} end voice={}", v.id.0));
+                }
                 self.throw(Trash::Sample(v.pcm));
             } else {
                 n += 1;
@@ -519,15 +582,12 @@ impl Renderer {
         if self.send.len() < 2 * len {
             self.send.resize(2 * len, 0.0);
         }
-        if self.own.len() < 2 * len {
-            self.own.resize(2 * len, 0.0);
-        }
         let send = &mut self.send[..2 * len];
         send.fill(0.0);
-        let own = &mut self.own[..2 * len];
-        own.fill(0.0);
+        let own = &mut self.own[2 * a..2 * b];
         let (rate, first) = (self.rate, self.now + a as u64);
-        let half = self.voice_kernel.half();
+        let voice_kernel = &self.voice_kernel;
+        let half = voice_kernel.half();
         let taps = &mut self.taps[..2 * half];
         for v in &mut self.voices {
             for k in 0..len {
@@ -535,7 +595,7 @@ impl Renderer {
                     break;
                 }
                 let level = v.envelope_at(first + k as u64 - v.start, rate);
-                let sound = v.read(&self.voice_kernel, taps) * level;
+                let sound = v.read(voice_kernel, taps) * level;
                 let (l, r) = (sound * v.left, sound * v.right);
                 if v.own {
                     own[2 * k] += l;
@@ -609,7 +669,7 @@ impl Renderer {
                 *f = f.map(|x| x * self.master);
             }
         }
-        self.sweep();
+        self.sweep(self.now + b as u64);
     }
 }
 
@@ -623,9 +683,25 @@ pub fn render_offline(
     steps: impl IntoIterator<Item = StepCommands>,
     tail: Duration,
 ) -> Vec<f32> {
+    render_offline_traced(rate, frame, samples, streams, steps, tail, false).0
+}
+
+/// `render_offline`, and with `trace` the renderer's trace (`Renderer::trace`): the same sound either way.
+pub fn render_offline_traced(
+    rate: u32,
+    frame: Duration,
+    samples: &Samples,
+    streams: &Streams,
+    steps: impl IntoIterator<Item = StepCommands>,
+    tail: Duration,
+    trace: bool,
+) -> (Vec<f32>, Vec<String>) {
     const BLOCK: usize = 512;
     let mut prepare = Prepare::new(Timeline::new(rate, frame));
     let mut r = Renderer::new(rate);
+    if trace {
+        r.trace = Some(Vec::new());
+    }
     let mut out = Vec::new();
     let mut block = [0.0f32; 2 * BLOCK];
     let mut play_to = |r: &mut Renderer, out: &mut Vec<f32>, end: u64| {
@@ -643,5 +719,5 @@ pub fn render_offline(
         play_to(&mut r, &mut out, end);
     }
     play_to(&mut r, &mut out, end + (tail.as_secs_f64() * f64::from(rate)).round() as u64);
-    out
+    (out, r.trace.take().unwrap_or_default())
 }

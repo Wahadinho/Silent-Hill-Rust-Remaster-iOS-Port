@@ -335,6 +335,20 @@ pub fn set_waypoint(w: &mut World, absolute: bool, character: bool, i: usize, he
 /// round it.
 #[allow(clippy::too_many_arguments)]
 pub fn box_on_screen(view: &View, min_x: i32, max_x: i32, min_y: i32, max_y: i32, min_z: i32, max_z: i32) -> bool {
+    box_within(view, view.screen.width as i32, min_x, max_x, min_y, max_y, min_z, max_z)
+}
+
+/// `box_on_screen` for what the game decides to draw alone (never a rule): the box against the picture's own columns
+/// (`World::drawn_columns`: wider than the game's screen with Widescreen on), so a thing in the picture's sides is
+/// drawn as one in its middle is. With Widescreen off, `box_on_screen` exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn box_in_picture(w: &World, min_x: i32, max_x: i32, min_y: i32, max_y: i32, min_z: i32, max_z: i32) -> bool {
+    box_within(&w.view, w.drawn_columns().max(w.view.screen.width as i32), min_x, max_x, min_y, max_y, min_z, max_z)
+}
+
+/// The box test of `box_on_screen` against a screen `columns` wide.
+#[allow(clippy::too_many_arguments)]
+fn box_within(view: &View, columns: i32, min_x: i32, max_x: i32, min_y: i32, max_y: i32, min_z: i32, max_z: i32) -> bool {
     let rotation = view.world_to_view.rotation;
     let first = maths::rotate(&rotation, [min_x >> 4, min_y >> 4, min_z >> 4]);
     let back = view.world_to_screen_move();
@@ -352,7 +366,7 @@ pub fn box_on_screen(view: &View, min_x: i32, max_x: i32, min_y: i32, max_y: i32
             top = top.min(seen.y);
         }
     }
-    let half_width = (view.screen.width / 2) as i32 + 2;
+    let half_width = columns / 2 + 2;
     let half_height = (view.screen.height / 2) as i32 + 2;
     !(right < -half_width || half_width < left || bottom < -half_height || half_height < top)
 }

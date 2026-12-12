@@ -79,6 +79,16 @@ pub(super) fn set(w: &mut World, services: &mut Services<'_>, vo: usize, left: i
             r = (r as i16).wrapping_neg() as i32;
         }
     }
+    if let Some(x) = v.exact.as_deref_mut() {
+        // Original's copy: the console's step, which a tick falling due in its middle interrupts.
+        if x.set_volumes_pausable(vo, l as i16, r as i16) {
+            crate::sound::original::tick_in_step(w, services);
+            if let Some(x) = w.sound.voices.exact.as_deref_mut() {
+                x.resume();
+            }
+        }
+        return;
+    }
     voices::send(v, services, Command::Volume { voice: vo, left: l, right: r }, None, None);
 }
 

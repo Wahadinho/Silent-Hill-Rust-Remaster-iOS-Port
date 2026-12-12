@@ -29,7 +29,7 @@ use super::volume::{effects_level, set_music_volume, set_reverb_depth};
 use crate::World;
 use crate::data::Song;
 use crate::sound::notes::{self, Bank, BankSound, EnvelopeChanges};
-use crate::sound::voice;
+use crate::sound::{drive, voice};
 
 /// Queued tasks: start the voice line asked for, stop it, seek to one ahead of time; set up the song's layers, stop
 /// the music.
@@ -57,6 +57,21 @@ const OPEN: u8 = 3;
 const FADE: u8 = 0;
 const MUTE: u8 = 1;
 const CLEAN_UP: u8 = 2;
+
+/// Sound: Original's steps of a voice line (the drive's pacing, sound::drive), numbered apart from Clear's so a line
+/// under way keeps its path whatever the setting does meanwhile. The start's, after its first: the reading set for a
+/// stream, the line followed, the follow sent, its place worked out, the drive sent there, the reading begun, playing.
+/// Seeking ahead takes the same up to the drive sent there, then stops it there. The stop's, after the mute: the
+/// reading stopped.
+const SET_FOR_STREAM: u8 = 11;
+const FOLLOW: u8 = 12;
+const SEND_FOLLOW: u8 = 13;
+const FIND_PLACE: u8 = 14;
+const SEND_THERE: u8 = 15;
+const BEGIN_READING: u8 = 16;
+const PLAY_READING: u8 = 17;
+const STOP_THERE: u8 = 16;
+const STOP_READING: u8 = 11;
 
 /// The voice line's start, a step a pass, the game's own two: its volumes set, its length worked out and its sound
 /// asked for; then, once the Mac has its sound, playing and no longer pending. Seeking to a line ahead of time takes
@@ -529,6 +544,7 @@ fn queue_voice_stop(w: &mut World) {
 /// voice line that has run its length stopped; the whole game fading to silence (8 a frame) or back (4).
 pub(crate) fn run_tasks(w: &mut World, services: &mut Services<'_>) {
     started(w, services);
+    drive::follow_reads(w);
     voice::take_table(w, services);
     let now = frame_count(w);
     let first = w.sound.requests.tasks.first().copied().unwrap_or(0);
@@ -595,6 +611,7 @@ pub(crate) fn run_tasks(w: &mut World, services: &mut Services<'_>) {
             }
             let g = r.game_volume;
             notes::set_master_volume(services, g, g);
+            crate::sound::original::master(w, services, g, g);
         }
     } else if r.game_volume < FULL {
         r.game_volume = r.game_volume.wrapping_add(4);
@@ -603,6 +620,7 @@ pub(crate) fn run_tasks(w: &mut World, services: &mut Services<'_>) {
         }
         let g = r.game_volume;
         notes::set_master_volume(services, g, g);
+        crate::sound::original::master(w, services, g, g);
     }
     w.sound.requests.frames = now;
     voice::update_volume(w, services);
@@ -617,8 +635,10 @@ pub(crate) fn reset(w: &mut World, services: &mut Services<'_>) {
     }
     notes::set_auto_key_off(w, 0);
     notes::set_reverb_type(w, services, REVERB_TYPE);
+    crate::sound::original::echo_type(w, services);
     w.sound.requests.reverb_depth = REVERB_DEPTH;
     notes::set_reverb_depth(w, services, REVERB_DEPTH as i16, REVERB_DEPTH as i16);
+    crate::sound::original::echo_depth(w, services, REVERB_DEPTH as i16, REVERB_DEPTH as i16);
     set_voice_level(w, 0);
     voice::stop(w, services);
     let r = &mut w.sound.requests;
@@ -634,7 +654,10 @@ pub(crate) fn reset(w: &mut World, services: &mut Services<'_>) {
     r.voice_line_stopped = 0;
     r.muted = 0;
     r.game_volume = FULL;
+    // Original's copy keeps its own book of the sounds on its voices: emptied too (Version 1 zeroes its 24 voices').
+    crate::sound::original::mirror_state(w, |w| w.sound.requests.voice_sounds.fill(0));
     notes::set_master_volume(services, FULL, FULL);
+    crate::sound::original::master(w, services, FULL, FULL);
     let r = &mut w.sound.requests;
     r.voice_line_pending = 0;
     r.song_layers = 0;
@@ -694,6 +717,7 @@ fn bank_load_step(w: &mut World, services: &mut Services<'_>) {
             if let Some(bank) = w.sound.voices.banks.get_mut(kind) {
                 *bank = None;
             }
+            crate::sound::original::bank_closed(w, services, kind);
             w.sound.requests.load_step = ASK;
         }
         ASK => {
@@ -730,8 +754,16 @@ fn bank_load_step(w: &mut World, services: &mut Services<'_>) {
                 if let (Some(name), true, Some(_)) = (name, fresh, services.mixer) {
                     w.sound.requests.banks_given.push((name, bank.sounds.clone()));
                 }
+                if let Some(name) = record_name(w, w.sound.requests.load_entry, "banks") {
+                    drive::record_read(w, &name);
+                }
                 let kind = w.sound.requests.load_kind as usize;
+                let copy = w.sound.original.is_some().then(|| bank.clone());
                 w.sound.voices.open_bank(kind, bank);
+                if let Some(bank) = copy {
+                    let name = record_name(w, w.sound.requests.load_entry, "banks");
+                    crate::sound::original::bank_opened(w, services, kind, &bank, name.as_deref());
+                }
             }
             let r = &mut w.sound.requests;
             r.load = None;
@@ -758,9 +790,15 @@ fn song_load_step(w: &mut World, services: &mut Services<'_>) {
         }
         CLOSE => {
             stop_now(w, services);
-            if let Some(bank) = w.songs.songs.close(w.sound.requests.load_kind as i32) {
+            let kind = w.sound.requests.load_kind as i32;
+            if let Some(bank) = w.songs.songs.close(kind) {
                 notes::restore_envelopes(&mut w.sound.voices, bank);
             }
+            crate::sound::original::mirror(w, services, true, |w, _| {
+                if let Some(bank) = w.songs.songs.close(kind) {
+                    notes::restore_envelopes(&mut w.sound.voices, bank);
+                }
+            });
             w.sound.requests.load_step = ASK;
         }
         ASK => {
@@ -775,12 +813,26 @@ fn song_load_step(w: &mut World, services: &mut Services<'_>) {
                 return;
             }
             if let Some(file) = services.loads.take::<SongFile>(id) {
+                if let Some(name) = record_name(w, w.sound.requests.load_entry, "songs") {
+                    drive::record_read(w, &name);
+                }
+                let copy = w.sound.original.is_some().then(|| (file.song.clone(), file.changes.envelope_changes.clone()));
                 let n = w.songs.songs.open(&file.song, SONG_INSTRUMENTS) as usize;
                 let changes = &mut w.sound.voices.envelope_changes;
                 if changes.len() <= n {
                     changes.resize(n + 1, Vec::new());
                 }
                 changes[n] = file.changes.envelope_changes;
+                if let Some((song, kept)) = copy {
+                    crate::sound::original::mirror(w, services, true, |w, _| {
+                        let n = w.songs.songs.open(&song, SONG_INSTRUMENTS) as usize;
+                        let changes = &mut w.sound.voices.envelope_changes;
+                        if changes.len() <= n {
+                            changes.resize(n + 1, Vec::new());
+                        }
+                        changes[n] = kept.clone();
+                    });
+                }
             }
             let r = &mut w.sound.requests;
             r.load = None;
@@ -830,7 +882,9 @@ fn voice_line_start_step(w: &mut World, services: &mut Services<'_>, now: u32) {
             let length = voice::line(w, line).map_or(0, |l| l.length);
             w.sound.requests.voice_length = length.wrapping_add(LENGTH_PAST);
             voice::ask_stream(w, services, line);
-            w.sound.requests.voice_start_step = PLAY_LINE;
+            drive::ask_line(w, services, line);
+            drive::stream_volume(w, services, volume);
+            w.sound.requests.voice_start_step = if drive::pacing(w) { SET_FOR_STREAM } else { PLAY_LINE };
         }
         PLAY_LINE => {
             // Held while its sound is not in.
@@ -842,6 +896,47 @@ fn voice_line_start_step(w: &mut World, services: &mut Services<'_>, now: u32) {
             voice::start(w, services, line);
             let r = &mut w.sound.requests;
             r.voice_line_pending = 0;
+            r.voice_started = now;
+            r.voice_played = 0;
+            r.voice_start_step = START_LINE;
+            finish_task(w);
+            w.sound.requests.voice_line_stopped = 0;
+        }
+        SET_FOR_STREAM => {
+            if drive::set_for_stream(w) {
+                w.sound.requests.voice_start_step = FOLLOW;
+            }
+        }
+        FOLLOW => w.sound.requests.voice_start_step = SEND_FOLLOW,
+        SEND_FOLLOW => {
+            if drive::free(w) {
+                w.sound.requests.voice_start_step = FIND_PLACE;
+            }
+        }
+        FIND_PLACE => w.sound.requests.voice_start_step = SEND_THERE,
+        SEND_THERE => {
+            let line = w.sound.requests.start_line;
+            if drive::travel_to_line(w, line) {
+                w.sound.requests.voice_start_step = BEGIN_READING;
+            }
+        }
+        BEGIN_READING => {
+            let line = w.sound.requests.start_line;
+            if drive::read_line(w, services, line) {
+                w.sound.requests.voice_line_pending = 0;
+                w.sound.requests.voice_start_step = PLAY_READING;
+            }
+        }
+        PLAY_READING => {
+            // Its sound for the Mac's mixer in long before (asked in the first step).
+            if !voice::stream_ready(w, services) {
+                return;
+            }
+            let line = w.sound.requests.start_line;
+            w.sound.requests.voice_line = line;
+            voice::start(w, services, line);
+            crate::sound::original::stream_heard(w, services, true);
+            let r = &mut w.sound.requests;
             r.voice_started = now;
             r.voice_played = 0;
             r.voice_start_step = START_LINE;
@@ -860,6 +955,7 @@ fn voice_line_stop_step(w: &mut World, services: &mut Services<'_>) {
         FADE => {
             let voice = w.sound.requests.voice_volume;
             set_voice_level(w, voice);
+            drive::stream_volume(w, services, voice);
             let r = &mut w.sound.requests;
             r.voice_volume = r.voice_volume.wrapping_sub(24);
             if r.voice_volume < 2 {
@@ -870,7 +966,14 @@ fn voice_line_stop_step(w: &mut World, services: &mut Services<'_>) {
             w.sound.requests.voice_volume = 0;
             set_voice_level(w, 0);
             voice::stop(w, services);
-            w.sound.requests.voice_stop_step = CLEAN_UP;
+            drive::stream_volume(w, services, 0);
+            crate::sound::original::stream_heard(w, services, false);
+            w.sound.requests.voice_stop_step = if drive::pacing(w) { STOP_READING } else { CLEAN_UP };
+        }
+        STOP_READING => {
+            if drive::stop_reading(w) {
+                w.sound.requests.voice_stop_step = CLEAN_UP;
+            }
         }
         CLEAN_UP => {
             let r = &mut w.sound.requests;
@@ -895,8 +998,40 @@ fn voice_line_seek_step(w: &mut World, services: &mut Services<'_>) {
             r.seek_line = r.voice_line_asked;
             let line = r.seek_line;
             set_voice_level(w, 0);
+            drive::stream_volume(w, services, 0);
             voice::ask_stream(w, services, line);
-            w.sound.requests.voice_seek_step = PLAY_LINE;
+            w.sound.requests.voice_seek_step = if drive::pacing(w) { SET_FOR_STREAM } else { PLAY_LINE };
+        }
+        SET_FOR_STREAM => {
+            if drive::set_for_stream(w) {
+                w.sound.requests.voice_seek_step = FOLLOW;
+            }
+        }
+        FOLLOW => w.sound.requests.voice_seek_step = SEND_FOLLOW,
+        SEND_FOLLOW => {
+            if drive::free(w) {
+                w.sound.requests.voice_seek_step = FIND_PLACE;
+            }
+        }
+        FIND_PLACE => w.sound.requests.voice_seek_step = SEND_THERE,
+        SEND_THERE => {
+            let line = w.sound.requests.seek_line;
+            if drive::travel_to_line(w, line) {
+                w.sound.requests.voice_seek_step = STOP_THERE;
+            }
+        }
+        STOP_THERE => {
+            // Its sound for the Mac's mixer taken, as Clear's seek takes it (in long before: asked in the first step),
+            // so no ask is left untaken.
+            if !voice::stream_ready(w, services) {
+                return;
+            }
+            if drive::stop_reading(w) {
+                let r = &mut w.sound.requests;
+                r.voice_seek_step = START_LINE;
+                r.voice_line_pending = 0;
+                finish_task(w);
+            }
         }
         PLAY_LINE => {
             if !voice::stream_ready(w, services) {
@@ -1360,6 +1495,31 @@ mod tests {
                 panic!("the line did not start in 120 frames");
             })
         }
+    }
+
+    /// With Original's pacing (finding S13, Dec 12): a line sought ahead takes the sound it asked for (for the Mac's
+    /// mixer) before its seek is done, as Clear's seek does, so no ask is left untaken in the loads, seek after seek (the
+    /// phone in map1_s02 seeks every pass).
+    #[test]
+    fn an_original_seek_takes_the_sound_it_asked_for() {
+        services_and(Path::new("/nonexistent"), |s| {
+            let mut w = World::new(data());
+            w.sound.requests.started = true;
+            reset(&mut w, s);
+            w.clock.uncapped_frames = 1;
+            w.sound_original = true;
+            w.sound.streams = Some(Arc::new(drive::StreamSet { dir: "/nonexistent".into(), lines: vec![0; 725], files: Default::default() }));
+            assert!(drive::pacing(&w));
+            let line = crate::records::streams::VoiceLine { stream: "a-1-0".into(), from: 0, length: 90 };
+            w.sound.requests.voice.table = vec![Default::default(); 725];
+            w.sound.requests.voice.table[724] = line;
+            for seek in 0..3 {
+                seek_voice_line(&mut w, 724);
+                frames_until_idle(&mut w, s);
+                assert_eq!(w.sound.requests.voice_line_pending, 0, "seek {seek}: done");
+                assert_eq!(w.sound.requests.voice.load, None, "seek {seek}: its ask taken");
+            }
+        });
     }
 
     /// The lines with their own volume: 84 at the effects' level for 53 and the like, 50 for 723 and 725, 40 for 724,

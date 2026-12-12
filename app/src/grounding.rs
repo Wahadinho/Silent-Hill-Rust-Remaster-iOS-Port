@@ -260,14 +260,49 @@ pub fn step_beside(data: &Path) {
         return;
     }
     let data = data.to_path_buf();
-    let step = move || {
-        if let Err(e) = ready(&data) {
+    let step = move |stopped: &dyn Fn() -> bool| {
+        let tell = |_: Part, _: usize, _: usize| if stopped() { Err(STOPPED_BESIDE.to_string()) } else { Ok(()) };
+        if let Err(e) = ready_told(&data, &tell) {
             eprintln!("[app] the bus's roof's grounding: {e}");
         }
     };
-    if let Err(e) = std::thread::Builder::new().name("grounding".into()).spawn(step) {
+    if let Err(e) = beside(step) {
         eprintln!("[app] the bus's roof's grounding: {e}");
     }
+}
+
+/// What the step beside the game ends with when Uninstall stops it.
+const STOPPED_BESIDE: &str = "stopped for Uninstall";
+/// The step beside the game (`step_beside`): its thread while it runs, and Uninstall's stop.
+static BESIDE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+static STOP_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `job` on a thread of its own beside the game, asking `stopped` at each of its steps whether Uninstall wants it
+/// stopped (`stop_beside`).
+fn beside(job: impl FnOnce(&dyn Fn() -> bool) + Send + 'static) -> std::io::Result<()> {
+    STOP_BESIDE.store(false, std::sync::atomic::Ordering::Relaxed);
+    let thread = std::thread::Builder::new()
+        .name("grounding".into())
+        .spawn(move || job(&|| STOP_BESIDE.load(std::sync::atomic::Ordering::Relaxed)))?;
+    *BESIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
+    Ok(())
+}
+
+/// For Uninstall (uninstall.rs), before anything is removed: the step beside the game, if it runs, stopped at the end of
+/// the room or placement under way (the part being made removed, as a stopped bake's is) and ended, so nothing writes the
+/// records after; waited for until `deadline` at most. False: still running at the deadline.
+pub fn stop_beside(deadline: Duration) -> bool {
+    STOP_BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let Some(thread) = BESIDE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
+    let until = Instant::now() + deadline;
+    while !thread.is_finished() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = thread.join();
+    true
 }
 
 /// The files made under `made` (a bake's folder beside the records) moved each over its own under `into`, then the
@@ -480,6 +515,37 @@ mod tests {
     }
 
     const STAMPED: &str = "disc=1:2\nconverter=x\n";
+
+    /// Uninstall stops the step beside the game before it removes anything: the step sees the stop at its next step,
+    /// removes what it was making and ends, and stop_beside returns once it has; nothing is written after, so the
+    /// records' folder removed stays removed. With nothing beside the game it returns at once.
+    #[test]
+    fn uninstall_stops_the_step_beside_the_game() {
+        let dir = folder("beside");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let making = data.clone();
+        beside(move |stopped| {
+            for i in 0.. {
+                let part = making.join("grounding.making-1");
+                if stopped() {
+                    let _ = std::fs::remove_dir_all(&part);
+                    return;
+                }
+                let _ = std::fs::create_dir_all(&part).and_then(|_| std::fs::write(part.join(format!("r{i}")), [0u8; 256]));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(data.join("grounding.making-1").exists(), "the step writes");
+        assert!(stop_beside(Duration::from_secs(10)), "ended before the deadline");
+        std::fs::remove_dir_all(&data).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!data.exists(), "nothing written after");
+        assert!(stop_beside(Duration::from_secs(10)), "nothing beside the game: at once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A carried bake as a preparation makes it (two folders, stamps included, the records' stamp beside them) and
     /// records stamped `records`, with no bake.

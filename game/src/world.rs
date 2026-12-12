@@ -49,6 +49,9 @@ pub struct World {
     /// How many of the screen's pixels the picture's 4:3 is tall (the app's, each picture; 0: not known): the Graphics
     /// page offers the Resolutions below it.
     pub screen_lines: u32,
+    /// The picture's own size in the screen's pixels, beside the window's side bars (the app's, each picture; 0: not
+    /// known): with Widescreen on, the game's columns it shows across (`drawn_columns`).
+    pub screen_size: [u32; 2],
     /// The pictures' programs being made on a first start (the window's, the app's: the share made, never going back,
     /// as made of asked; 0 of 0: not known yet), the title showing it where its menu is until the last is made; none:
     /// nothing to wait for (a headless run, every program from the Mac's store, or all made).
@@ -69,6 +72,13 @@ pub struct World {
     /// What the game asks of the window (the title's EXIT, the Display row) and the window's full screen as the app told
     /// it (engine::window).
     pub window: engine::window::Asks,
+    /// The controller's own speaker silenced: the Options' Speaker row Off (the owner, Dec 11; the Remaster's own,
+    /// kept in the settings file's `controller.speaker`: settings.rs). The app plays nothing there then; the game's
+    /// rules never read it.
+    pub speaker_off: bool,
+    /// The original's sound: the Options' Sound row Original (the Remaster's own, kept in the settings file's `sound`:
+    /// settings.rs; off, Clear). The app hands it to the sound; the game's rules never read it.
+    pub sound_original: bool,
     pub fade: Fade,
     pub text: Text,
     /// The picture's offset on the screen (`set_screen_position`).
@@ -143,6 +153,24 @@ pub struct World {
 impl World {
     pub fn new(data: Arc<GameData>) -> World {
         World { data, ..World::default() }
+    }
+
+    /// The game's columns the picture shows across, for what the game decides to draw alone (never a rule): with
+    /// Widescreen on, the picture's own width in the game's columns (more than 320 on a screen wider than 4:3:
+    /// engine::picture `wide_columns`; below native whole columns each side, `wide_extra`); else the game's screen's
+    /// 320 (a run with no picture too).
+    pub fn drawn_columns(&self) -> i32 {
+        let [width, height] = self.screen_size;
+        let columns = engine::picture::GAME_COLUMNS;
+        if !self.picture.widescreen.on() || width == 0 || height == 0 {
+            return columns as i32;
+        }
+        if self.picture.level_on(self.screen_lines).is_some() {
+            // (Laid as the 4:3 that fills the picture's height would be: the most it widens by.)
+            let laid = (height as u64 * 4 / 3).min(width as u64) as u32;
+            return (columns + 2 * engine::picture::wide_extra(width, height, laid)) as i32;
+        }
+        engine::picture::wide_columns(width, height).ceil() as i32
     }
 }
 

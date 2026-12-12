@@ -57,12 +57,42 @@ pub fn placed(picture: &Picture, out: [u32; 2], bars: Option<SideBars>, screen: 
     let mut area = crate::camera::fitted(own, out[1]);
     let mut placing = picture.placing(own, out[1], [area.x, area.y, area.width, area.height].map(|v| v as u32), screen);
     area.x += each as f32;
+    // Widescreen below native: the drawn picture wider by whole columns of the game's each side, laid as much wider at
+    // the same scale (engine::picture `wide_extra`); the game's screen its middle (`laid_screen`).
+    if picture.widescreen.on()
+        && let Some(laid) = &mut placing.laid
+    {
+        let extra = engine::picture::wide_extra(own, out[1], laid[2]);
+        if extra > 0 {
+            let per_column = placing.drawn[0] / GAME_COLUMNS;
+            let width = ((laid[2] as u64 * (GAME_COLUMNS + 2 * extra) as u64 + GAME_COLUMNS as u64 / 2) / GAME_COLUMNS as u64) as u32;
+            let width = width.min(own);
+            laid[0] = (own - width) / 2;
+            laid[2] = width;
+            placing.drawn[0] += 2 * extra * per_column;
+        }
+    }
     match &mut placing.laid {
         Some(laid) => laid[0] += each,
         // (Native: drawn at the output's own pixels, the game's screen in `area`.)
         None => placing.drawn = out,
     }
     (area, placing)
+}
+
+/// The game's screen in a picture drawn below native of `size` (the whole picture, `whole`) for the game's screen on
+/// square pixels `square`: the whole picture, or with Widescreen its middle `square`'s shape at its height. `game`:
+/// the picture as drawn at the game's own pixels (`placed`'s `drawn`), `size` itself but for a finer picture
+/// (`Placing::finer`: drawn at the pixels it is laid on), whose game's screen is the same share of its width, the laid
+/// 4:3 (the square screen's shape at the finer picture's height would be wider than the 4:3, by 7% at Screen Scale
+/// Original, a finer map then running into the side bars).
+pub fn laid_screen(whole: Area, size: [u32; 2], game: [u32; 2], square: [u32; 2]) -> Area {
+    let width = (square[0] as u64 * game[1] as u64 / square[1].max(1) as u64) as u32;
+    if width >= game[0] {
+        return whole;
+    }
+    let width = (width as u64 * size[0] as u64 / game[0] as u64) as u32;
+    Area { x: ((size[0] - width) / 2) as f32, y: 0.0, width: width as f32, height: size[1] as f32 }
 }
 
 /// The width the picture is laid by on an output of `out` pixels: the window's own where `out` is its output with its
@@ -607,6 +637,86 @@ mod tests {
         assert_eq!(placed(&p, [2144, 1344], None, GAME_SCREENS[0]).1.laid, Some([112, 0, 1920, 1344]));
         assert_eq!(columns(&p, [2144, 1344], Some(([2144, 1344], 1792))), [272, 1872]);
         assert_eq!(columns(&Picture::PLAIN, [2704, 1696], None), [221, 2482], "native on his full screen: the 4:3");
+    }
+
+    /// Widescreen on below native, a finer picture (Clear Maps' maps, drawn at the pixels it is laid on): the game's
+    /// screen in it lands on the output where the picture drawn at the game's own pixels puts it, the laid 4:3, never
+    /// wider (it was the square screen's shape at the finer picture's height: 7% too wide at Screen Scale Original, the
+    /// map running into the side bars). Without Widescreen, and drawn at the game's pixels, as ever.
+    #[test]
+    fn a_finer_picture_keeps_the_game_screen_on_its_4_3() {
+        use engine::picture::{Resolution, Widescreen};
+        let whole = |s: [u32; 2]| Area { x: 0.0, y: 0.0, width: s[0] as f32, height: s[1] as f32 };
+        let mut checked = 0;
+        for out in [[640u32, 360u32], [640, 400], [854, 480], [1280, 720], [3456, 2234], [3024, 1964], [2560, 1440], [1600, 1000]] {
+            for n in 1..=4 {
+                for scale in [Scale::Original, Scale::Sharpest, Scale::Fill, Scale::FillHard] {
+                    for widescreen in [Widescreen::Off, Widescreen::On] {
+                        let picture = Picture { resolution: Resolution::Times(n), scale, widescreen, clear_maps: true, ..Picture::PLAIN };
+                        for screen in &GAME_SCREENS[..2] {
+                            let (_, placing) = placed(&picture, out, None, *screen);
+                            let Some(laid) = placing.laid else { continue };
+                            let square = square_screen(*screen);
+                            let at_game = laid_screen(whole(placing.drawn), placing.drawn, placing.drawn, square);
+                            let finer = placing.finer();
+                            let fine = laid_screen(whole(finer.drawn), finer.drawn, placing.drawn, square);
+                            // Each laid on the output: the final pass lays the whole drawn picture on `laid`.
+                            let on_out = |a: Area, w: u32| {
+                                let k = laid[2] as f32 / w as f32;
+                                (laid[0] as f32 + a.x * k, a.width * k)
+                            };
+                            let (want, got) = (on_out(at_game, placing.drawn[0]), on_out(fine, finer.drawn[0]));
+                            assert!((want.0 - got.0).abs() <= 1.0 && (want.1 - got.1).abs() <= 1.0, "{picture:?} {screen:?} {out:?}: {got:?}, the game's {want:?}");
+                            if widescreen == Widescreen::Off {
+                                assert_eq!(fine, whole(finer.drawn), "no Widescreen: the whole picture");
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 200, "{checked}");
+        // The review's case: his full screen, 2x, Screen Scale Original, Widescreen on: the map's 4:3 laid at 2688 of the
+        // 3108 drawn (it was 2880); at 854 x 480 at 1x, 597 of 795 (it was 640). (At 640 x 360 the map's 448 lines are
+        // drawn at native: nothing finer.)
+        for (out, n, want) in [([3456, 2234], 2, (3108, 2688)), ([854, 480], 1, (795, 597))] {
+            let picture = Picture { resolution: Resolution::Times(n), widescreen: Widescreen::On, clear_maps: true, ..Picture::PLAIN };
+            let (_, placing) = placed(&picture, out, None, GAME_SCREENS[1]);
+            let finer = placing.finer();
+            let fine = laid_screen(whole(finer.drawn), finer.drawn, placing.drawn, square_screen(GAME_SCREENS[1]));
+            assert_eq!((finer.drawn[0], fine.width as u32), want, "{out:?} at {n}x");
+        }
+    }
+
+    /// The columns the game counts its picture as showing across on a screen of its (engine::picture `shown_columns`,
+    /// the paper map's widescreen drawing) are those `placed` lays: at native the output's own width over the 4:3, below
+    /// it the drawn picture's columns, at every Resolution, Screen Scale and shape (his 16:10 screens, 16:9, a window).
+    #[test]
+    fn the_columns_shown_are_those_placed() {
+        use engine::picture::{Resolution, Widescreen, shown_columns};
+        let mut checked = 0;
+        for out in [[3456u32, 2234u32], [2704, 1696], [1728, 1117], [1920, 1080], [2560, 1440], [1280, 800], [1024, 768], [3440, 1440], [854, 480]] {
+            for resolution in [Resolution::Native, Resolution::Times(1), Resolution::Times(2), Resolution::Times(3), Resolution::Times(4), Resolution::Times(6)] {
+                for scale in [Scale::Original, Scale::Sharpest, Scale::Fill, Scale::FillHard] {
+                    for widescreen in [Widescreen::Off, Widescreen::On] {
+                        let picture = Picture { resolution, scale, widescreen, clear_maps: true, ..Picture::PLAIN };
+                        for screen in &GAME_SCREENS[..2] {
+                            let got = shown_columns(&picture, out[0], out[1], *screen);
+                            let (area, placing) = placed(&picture, out, None, *screen);
+                            let want = match placing.laid {
+                                _ if widescreen == Widescreen::Off => GAME_COLUMNS as f32,
+                                Some(_) => GAME_COLUMNS as f32 * placing.drawn[0] as f32 / (square_screen(*screen)[0] * placing.drawn[1] / screen[1]) as f32,
+                                None => GAME_COLUMNS as f32 * out[0] as f32 / area.width,
+                            };
+                            assert!((got - want).abs() < 1e-3, "{picture:?} {screen:?} {out:?}: {got}, placed {want}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 800, "{checked}");
     }
 
     use super::*;

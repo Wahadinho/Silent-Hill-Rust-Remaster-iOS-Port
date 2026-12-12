@@ -67,7 +67,7 @@
 //! left unread: every Grey Child is drawn as the disc has it. The game keeps its own Options in the same file (`game.` keys: game::keep_options).
 //!
 //! The disc: `--disc`, else `SH_DISC`, else chosen by the player in the first open's window (first_open.rs); needed
-//! only until the records are converted. The app folder:
+//! only until the records, and Sound: Original's set in them, are made (records.rs). The app folder:
 //! `~/Library/Application Support/<APP_NAME>` (records in `data/`, `settings.txt`, `saves/`); `--app-dir`'s, else the
 //! one a check's bundle names inside it (`Contents/Resources/app-dir.txt`, tools/dev-app.sh: the player's app names
 //! none). What the app carries
@@ -135,6 +135,7 @@ struct Args {
     named: Option<PathBuf>,
     feel_log: Option<PathBuf>,
     sound_log: Option<PathBuf>,
+    sound_trace: Option<PathBuf>,
     import_saves: Option<Vec<PathBuf>>,
     list_saves: bool,
     load_save: Option<u32>,
@@ -209,6 +210,7 @@ fn parse(list: Vec<String>) -> Result<Args, String> {
             "--named" => a.named = Some(value.into()),
             "--feel-log" => a.feel_log = Some(value.into()),
             "--sound-log" => a.sound_log = Some(value.into()),
+            "--sound-trace" => a.sound_trace = Some(value.into()),
             "--watch" => a.watch = Some(value.into()),
             "--watch-pictures" => a.watch_pictures = Some(value.into()),
             "--load-save" => a.load_save = Some(u32::try_from(number(&value)?).map_err(|_| format!("--load-save: too large: {value}"))?),
@@ -340,7 +342,7 @@ fn run(list: Vec<String>) -> Result<(), String> {
             return first_open(records, a.app_dir, a.deadline);
         }
     }
-    records::ready(disc.as_deref(), &records)?;
+    records::ready(disc.as_deref(), &records, a.records.is_none())?;
     if a.bake_grounding {
         return grounding::ready(&records);
     }
@@ -366,6 +368,7 @@ fn run(list: Vec<String>) -> Result<(), String> {
             named: a.named,
             feel_log: a.feel_log,
             sound_log: a.sound_log,
+            sound_trace: a.sound_trace,
             load_save,
             watch: a.watch,
             watch_pictures: a.watch_pictures,
@@ -473,7 +476,7 @@ fn first_open(data: PathBuf, app_dir: Option<PathBuf>, deadline: Option<Duration
 
 #[cfg(not(target_os = "macos"))]
 fn first_open(data: PathBuf, _app_dir: Option<PathBuf>, _deadline: Option<Duration>) -> Result<(), String> {
-    records::ready(None, &data)
+    records::ready(None, &data, true)
 }
 
 #[cfg(target_os = "macos")]

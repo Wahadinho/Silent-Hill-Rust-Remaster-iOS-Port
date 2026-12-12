@@ -261,6 +261,9 @@ struct Cmd {
     /// `order_box`.
     reach: Reach,
     latest: f32,
+    /// A room's draw shown only in the picture's sides (`Frame::beside`): cut at the game's screen's sides, each side
+    /// strip drawn by itself (`side_cuts`, `draw_beside`); with no side strip, not drawn.
+    sides: bool,
 }
 
 // ---- The game's flat added light models in Version 1's drawing order (docs/notes/hdr-study.md, cause 3; SH Studio's
@@ -485,6 +488,8 @@ struct Scratch {
     lights_in_order: bool,
     lights_kept_today: &'static [&'static str],
     kept_now: bool,
+    /// The thing gathered now is a room shown only in the picture's sides (`Frame::beside`): its draws' `Cmd::sides`.
+    sides_now: bool,
     /// Each draw's place in Version 1's order (scene.wgsl `orders`), written beside its record while
     /// `lights_in_order`; the next draws' (`order_now`); the next draw is a light drawn in that order (`in_order_now`).
     orders: Vec<u8>,
@@ -503,6 +508,8 @@ struct Scratch {
     box_now: (Reach, f32),
     order_floor: f32,
     floored: u32,
+    /// The whole picture's view, a little wider (`VIEW_MARGIN`): what the view test leaves out lies wholly outside it.
+    view: Option<camera::GamePixel>,
 }
 
 /// The looks' own record of each draw (looks.wgsl `look_draws`), and what the next ones take: where each room's and
@@ -820,6 +827,8 @@ struct Start {
 /// How far past a character's bones its body reaches (metres; ours, generous: an arm's or a monster's length), so one
 /// is left out at the game's drawing limit from its bones alone.
 const BODY_REACH: f32 = 1.5;
+/// How much wider than the picture the view test's view is (a picture moved by less than a pixel, a box's own rounding).
+const VIEW_MARGIN: f32 = 1.05;
 
 /// Up front: every look a place can have by the looks `looks` (the general look and each place's own), as `prepare`
 /// asks for them: its flags and its ways' settings' part; (0, `Ways::ALL`) where no look is on.
@@ -1558,6 +1567,10 @@ pub struct Renderer {
     set_anew: bool,
     /// The side bars the window holds beside its picture (`set_side_bars`; none: none).
     side_bars: Option<crate::picture::SideBars>,
+    /// Widescreen's side strips of the picture being drawn: where the game's own screen begins and ends across the
+    /// 3D's area, as shares of the area's width (none: the 3D's area is the game's screen, no strip). A room shown
+    /// only in the picture's sides is cut there (`side_cuts`).
+    side_strips: Option<[f32; 2]>,
     /// The last picture read the grounding's store (`Ground::load`), with this many meshes known by name then: what is
     /// still to come in there, and a mesh the picture's own drawing first named after it (the store takes a model
     /// from the picture after), change the next.
@@ -1984,6 +1997,7 @@ impl Renderer {
             canvas_drawn: None,
             set_anew: true,
             side_bars: None,
+            side_strips: None,
             ground_read: None,
             fitting: false,
             cleared: Cleared::default(),
@@ -2593,6 +2607,7 @@ impl Renderer {
             let (out_area, placing) = crate::picture::placed(picture, out, self.side_bars, screen);
             let square = if placing.laid.is_some() { crate::picture::square_screen(screen) } else { screen };
             let steady = crate::picture::steady_numbers(picture, &placing, square);
+            let game_drawn = placing.drawn;
             let placings = if picture.clear_maps && placing.laid.is_some() { vec![placing, placing.finer()] } else { vec![placing] };
             for placing in placings {
                 let size = placing.drawn;
@@ -2603,8 +2618,10 @@ impl Renderer {
                 } else {
                     camera::fitted(size[0], size[1])
                 };
-                let jitter = crate::picture::jitter_numbers(picture, area, square);
-                let jitter_2d = crate::picture::jitter_numbers(picture, area, screen);
+                // (The game's screen in it, as `draw_frames_checked` finds it: with Widescreen below native its middle.)
+                let shown = if placing.laid.is_some() { crate::picture::laid_screen(area, size, game_drawn, square) } else { area };
+                let jitter = crate::picture::jitter_numbers(picture, shown, square);
+                let jitter_2d = crate::picture::jitter_numbers(picture, shown, screen);
                 let look_bytes = crate::picture::look_bytes(&placing, picture.scale, area, jitter_2d, jitter, picture.smooth_2d, None, crate::picture::area_write(picture));
                 for &game_light in &game_lights {
                     let p = Prepared {
@@ -3489,7 +3506,39 @@ impl Renderer {
         }
     }
 
+    /// TEST ONLY (the headless run's `--small-between`): everything the grounding's store asked of its threads is in
+    /// before the next picture (gpu::ground `Ground::wait_in`), waited for up to `deadline`. Never called by the window.
+    pub fn wait_for_ground_in(&mut self, deadline: std::time::Duration) -> bool {
+        match self.looks_gpu.as_mut().and_then(|g| g.ground.as_mut()) {
+            Some(ground) => ground.wait_in(deadline),
+            None => true,
+        }
+    }
+
     /// The last two steps blended at `t` (engine::scene::Frames), and the canvas over them, drawn into `output`.
+    /// The 3D's area of a picture of `size` (the output `out`, its placing `placing`, the whole drawn picture `whole`)
+    /// whose game's screen is `area`: with Widescreen on and a view of the world this step, the picture's whole width at
+    /// the screen's height (at native: the window's own width, beside its side bars; below native: the whole drawn
+    /// picture, drawn as wide: `picture::placed`); else `area`. A piece of the screen drawn alone (`window`): the
+    /// whole picture, as ever (the game's own question, never widened).
+    #[allow(clippy::too_many_arguments)]
+    fn wide_area(&self, frame: &engine::scene::Frame, window: bool, placing: &engine::picture::Placing, out: [u32; 2], size: [u32; 2], area: camera::Area, whole: camera::Area) -> camera::Area {
+        if window {
+            return whole;
+        }
+        if !self.picture.widescreen.on() || camera::world_to_view(&frame.camera).is_none() {
+            return area;
+        }
+        match placing.laid {
+            None if size == out => {
+                let own = crate::picture::own_width(out, self.side_bars);
+                camera::Area { x: ((out[0] - own) / 2) as f32, y: area.y, width: own as f32, height: area.height }
+            }
+            Some(_) => whole,
+            None => area,
+        }
+    }
+
     pub fn draw_frames(&mut self, frames: &Frames, t: f32, canvas: Option<&Canvas>, output: &Output<'_>) {
         frames.blend_into(t, &mut self.coming);
         self.draw_coming(canvas, output);
@@ -3648,6 +3697,8 @@ impl Renderer {
         let square = if placing.laid.is_some() { crate::picture::square_screen(screen) } else { screen };
         // Steady 3D (gpu::picture): what the console did to the 3D left on it at Resolution Original.
         let steady = crate::picture::steady_numbers(&self.picture, &placing, square);
+        // (The picture as drawn at the game's own pixels, where a finer one's game's screen is found: `laid_screen`.)
+        let game_drawn = placing.drawn;
         let placing = if finest > 1 { placing.finer() } else { placing };
         let size = placing.drawn;
         let shown_before = self.make_targets(size);
@@ -3682,13 +3733,20 @@ impl Renderer {
         };
         // Where the game's whole screen is on the picture: its area, or with a piece alone the screen the piece is of,
         // past the picture's edges (the 2D, the jitter's dots and the lens follow it).
+        // (Widescreen below native: the game's screen the drawn picture's middle, `picture::laid_screen`.)
+        let whole = area;
         let shown = match window {
             Some(w) => camera::window_area(w, screen, size),
+            None if placing.laid.is_some() => crate::picture::laid_screen(area, size, game_drawn, square),
             None => area,
         };
         let laid = placing.laid.map(|r| r.map(|v| v as f32));
         self.screen_shown = match laid {
-            Some(r) => r,
+            // (The game's screen's part of the laid picture.)
+            Some(r) => {
+                let k = r[2] / size[0].max(1) as f32;
+                [r[0] + shown.x * k, r[1], shown.width * k, r[3]]
+            }
             None => [shown.x, shown.y, shown.width, shown.height],
         };
         self.game_pixel = shown.height / screen[1].max(1) as f32;
@@ -3696,6 +3754,14 @@ impl Renderer {
         // 2D's on the game's own (in play the same).
         let jitter = crate::picture::jitter_numbers(&self.picture, shown, square);
         let jitter_2d = crate::picture::jitter_numbers(&self.picture, shown, screen);
+        // Widescreen (engine::picture `Widescreen`): on a step with a view of the world, the 3D's area is the whole
+        // picture's width (the window's own, beside its side bars), at the game's screen's height; the game's screen,
+        // where the 2D and the item view stand, stays the 4:3 `shown`. Off, or a step with no view (the flat screens):
+        // the 3D's area is the game's screen, as before.
+        let screen_area = if window.is_some() { area } else { shown };
+        let area = self.wide_area(frame, window.is_some(), &placing, out, size, screen_area, whole);
+        let wide = area != screen_area && window.is_none();
+        self.side_strips = (wide && area.width > 0.0).then(|| [(screen_area.x - area.x) / area.width, (screen_area.x + screen_area.width - area.x) / area.width]);
         // The effects' area's picture's numbers (gpu::area; none: it looks as the rest, nothing drawn again), on a
         // picture of the app's own (never a check's).
         let area_jitter = if check == Check::Picture { crate::picture::area_numbers(&self.picture, jitter) } else { None };
@@ -3725,7 +3791,13 @@ impl Renderer {
         let look_flags = place_look.as_ref().map_or(0, crate::looks::flags_of);
         // The scene is drawn into that area alone: the game's screen is the whole of what its lens covers (with a piece
         // alone, the piece: the lens made to draw it, `pick` its middle).
-        let lens = camera::lens(&frame.camera, shown.width, shown.height);
+        // (Widescreen: the same height of view, its across the 3D's whole area on square pixels.)
+        let lens = camera::lens(&frame.camera, shown.width, shown.height).map(|mut l| {
+            if wide && area.width > 0.0 {
+                l.fx *= shown.width / area.width;
+            }
+            l
+        });
         let (lens, pick) = match (lens, window) {
             (Some(l), Some(w)) => {
                 let (l, pick) = camera::window_lens(l, w, screen);
@@ -3820,6 +3892,7 @@ impl Renderer {
                 let bytes = lighting::view_bytes(&rows, &lens, pick, &frame.environment, lighting::light_of(&frame.lights), j, lit_area, steady);
                 belt.write(&self.gpu, &self.view_area, &bytes);
             }
+            scratch.view = Some(camera::GamePixel::whole_view(lens, pick, VIEW_MARGIN));
             gather(&mut scratch, &mut self.resources, frame, &rows, None, &self.flames, look.as_ref());
             scratch.lay_out_items();
         }
@@ -3889,7 +3962,7 @@ impl Renderer {
         // canvas's layers.
         let mut items_left = Vec::new();
         let view_run = frame.item_view.as_ref().and_then(|v| {
-            let drawn = self.item_views.prepare(&self.gpu, &mut self.resources, &mut belt, v, size, area, jitter, steady, &mut items_left);
+            let drawn = self.item_views.prepare(&self.gpu, &mut self.resources, &mut belt, v, size, screen_area, jitter, steady, &mut items_left);
             drawn.then_some(canvas::ViewRun { layer: v.layer, size })
         });
         scratch.left_out += items_left.len() as u32;
@@ -3898,6 +3971,7 @@ impl Renderer {
         }
         let mut painting = std::mem::take(&mut self.painting);
         painting.clear();
+        painting.reach = wide.then_some([area.x, area.x + area.width]);
         match (canvas, view_run) {
             (Some(c), view) => painting.paint(c, size[0], size[1], shown, view, frame.dots_kept_today, |id| self.resources.picture_2d(id).map(|p| p.detail)),
             (None, Some(view)) => painting.view(view),
@@ -3915,7 +3989,9 @@ impl Renderer {
         self.black_shown = self.black_level.shown(frame, self.black_shown, self.brightness_level);
         let black_bytes = self.black_level.numbers(self.black_shown, self.brightness_level, self.hdr.is_some());
         belt.write(&self.gpu, &self.black_numbers, &black_bytes);
-        let look_bytes = crate::picture::look_bytes(&placing, self.picture.scale, shown, jitter_2d, jitter, self.picture.smooth_2d, painting.grey, crate::picture::area_write(&self.picture));
+        // (Below native the final pass lays the whole drawn picture: with Widescreen wider than the game's screen.)
+        let drawn = if placing.laid.is_some() && window.is_none() { whole } else { shown };
+        let look_bytes = crate::picture::look_bytes(&placing, self.picture.scale, drawn, jitter_2d, jitter, self.picture.smooth_2d, painting.grey, crate::picture::area_write(&self.picture));
         belt.write(&self.gpu, &self.look_numbers, &look_bytes);
         // The grade's and the final pass's paths, by the same numbers.
         let output_paths = OutputPaths::of(&look_bytes, &black_bytes);
@@ -4256,7 +4332,15 @@ impl Renderer {
             // over the scene's (the motion blur's held one, the game's kept one, the step before's, the vision's): the
             // shown pass then draws the game's screen alone.
             let laid_over = start.blurred || matches!(frame.kept, Some(engine::scene::Kept::Lay { .. })) || frame.relit || frame.feedback.is_some() || frame.softened;
-            let only = if laid_over { None } else { screen_alone(area, painting.grey, size) };
+            // (Widescreen: a picture laid past the game's screen, the zoomed movies, shown where it lies.)
+            let reach = match painting.pictures_cover.filter(|_| self.picture.widescreen.on()) {
+                Some([l, t, r, b]) => {
+                    let (x0, y0) = (area.x.min(l), area.y.min(t));
+                    camera::Area { x: x0, y: y0, width: (area.x + area.width).max(r) - x0, height: (area.y + area.height).max(b) - y0 }
+                }
+                None => area,
+            };
+            let only = if laid_over { None } else { screen_alone(reach, painting.grey, size) };
             draws += self.shown_pass(&mut encoder, output, lit, dots_on, paths, only, shown_plain, blank.is_some());
         } else {
             draws += self.grade_pass(&mut encoder, painted.then_some(&painting), lit, dots_on, grade_fitted, blank);
@@ -4620,11 +4704,11 @@ impl Renderer {
                 pass.set_viewport(area.x, area.y, area.width, area.height, 0.0, 1.0);
                 pass.set_bind_group(0, group, &[]);
             }
-            draws += self.draw_cmds(&mut pass, set, lists.opaque.iter(), start.front, into.looks, marks, into.ordered);
+            draws += self.draw_cmds(&mut pass, set, lists.opaque.iter(), start.front, into.looks, marks, into.ordered, area);
             if !names && !checks {
-                draws += self.draw_cmds(&mut pass, set, lists.blends.iter(), start.front, into.looks, MarksPicture::None, into.ordered);
+                draws += self.draw_cmds(&mut pass, set, lists.blends.iter(), start.front, into.looks, MarksPicture::None, into.ordered, area);
                 if let Some(marks) = into.beside {
-                    draws += self.layers_marks(&mut pass, lists, marks, into.ordered_beside);
+                    draws += self.layers_marks(&mut pass, lists, marks, into.ordered_beside, area);
                 }
             }
         }
@@ -4641,10 +4725,10 @@ impl Renderer {
     ///
     /// (The mark is the stencil's, not one more picture's beside the scene's: with HDR's planes a fifth picture costs the
     /// scene's pass half of what the marks' pass cost. docs/notes/marks-scene.md.)
-    fn layers_marks(&self, pass: &mut wgpu::RenderPass<'_>, lists: &Lists, pipelines: &ScenePipelines, ordered: Option<&HashMap<Kind, wgpu::RenderPipeline>>) -> u32 {
+    fn layers_marks(&self, pass: &mut wgpu::RenderPass<'_>, lists: &Lists, pipelines: &ScenePipelines, ordered: Option<&HashMap<Kind, wgpu::RenderPipeline>>, area: Area) -> u32 {
         pass.set_stencil_reference(AREA_MARK);
         let marking = lists.opaque.iter().chain(lists.blends.iter()).filter(|c| c.marks());
-        self.draw_cmds(pass, pipelines, marking, true, None, MarksPicture::None, ordered)
+        self.draw_cmds(pass, pipelines, marking, true, None, MarksPicture::None, ordered, area)
     }
 
     /// The looks' shadow map (gpu::looks): the frame's opaque mesh draws that cast, seen from its light on each of the
@@ -4905,7 +4989,11 @@ impl Renderer {
             pass.set_vertex_buffer(0, m.corners.slice(..));
             pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_bind_group(2, &m.faces, &[]);
-            pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1);
+            if cmd.sides {
+                draw_beside(&mut pass, side_cuts(self.side_strips, area), None, |pass| pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1));
+            } else {
+                pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1);
+            }
         }
     }
 
@@ -4979,7 +5067,12 @@ impl Renderer {
                         pass.set_bind_group(2, &m.faces, &[]);
                         corners = Some(Some(mesh));
                     }
-                    pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1);
+                    if cmd.sides {
+                        let within = [within[0], within[1], within[2] - within[0], within[3] - within[1]];
+                        draw_beside(&mut pass, side_cuts(self.side_strips, area), Some(within), |pass| pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1));
+                    } else {
+                        pass.draw_indexed(first..first + count, 0, cmd.record..cmd.record + 1);
+                    }
                 }
                 Geometry::Items { first, count } => {
                     if corners != Some(None) {
@@ -5056,7 +5149,7 @@ impl Renderer {
         pass.set_viewport(area.x, area.y, area.width, area.height, 0.0, 1.0);
         pass.set_bind_group(0, scene_group, &[]);
         let lights = lists.opaque.iter().chain(lists.blends.iter()).filter(|c| c.marks());
-        let draws = self.draw_cmds(&mut pass, marks_set.unwrap_or(&self.area_marks), lights, true, None, MarksPicture::None, ordered);
+        let draws = self.draw_cmds(&mut pass, marks_set.unwrap_or(&self.area_marks), lights, true, None, MarksPicture::None, ordered, area);
         drop(pass);
         draws + self.canvas_marks(encoder, painting, false)
     }
@@ -5168,11 +5261,11 @@ impl Renderer {
             pass.set_bind_group(0, group, &[]);
             if self.depth_format == DEPTH_FORMAT {
                 let once = lists.blends.iter().filter(|c| c.mark == ONCE);
-                draws += self.draw_cmds(&mut pass, set, once, start.front, into.looks, MarksPicture::Read(into.marks_group), into.ordered);
+                draws += self.draw_cmds(&mut pass, set, once, start.front, into.looks, MarksPicture::Read(into.marks_group), into.ordered, area);
             }
-            draws += self.draw_cmds(&mut pass, set, lists.blends.iter(), start.front, into.looks, MarksPicture::None, into.ordered);
+            draws += self.draw_cmds(&mut pass, set, lists.blends.iter(), start.front, into.looks, MarksPicture::None, into.ordered, area);
             if let Some(marks) = into.beside {
-                draws += self.layers_marks(&mut pass, lists, marks, into.ordered_beside);
+                draws += self.layers_marks(&mut pass, lists, marks, into.ordered_beside, area);
             }
         }
         draws
@@ -5292,7 +5385,10 @@ impl Renderer {
         looks: Option<(&HashMap<Kind, wgpu::RenderPipeline>, &wgpu::BindGroup)>,
         marks: MarksPicture<'_>,
         ordered: Option<&HashMap<Kind, wgpu::RenderPipeline>>,
+        area: Area,
     ) -> u32 {
+        // (Widescreen's side strips in this pass's area: where a room shown only in the picture's sides is drawn.)
+        let cut = side_cuts(self.side_strips, area);
         // What is set in the pass, so each is set only when it changes.
         let mut set: Option<&wgpu::RenderPipeline> = None;
         let mut looks_group = false;
@@ -5375,7 +5471,11 @@ impl Renderer {
                         pass.set_bind_group(2, &m.faces, &[]);
                         corners = Some(Some(id));
                     }
-                    pass.draw_indexed(first..first + count, 0, r..r + 1);
+                    if cmd.sides {
+                        draw_beside(pass, cut, None, |pass| pass.draw_indexed(first..first + count, 0, r..r + 1));
+                    } else {
+                        pass.draw_indexed(first..first + count, 0, r..r + 1);
+                    }
                 }
                 (Geometry::Items { first, count }, _) => {
                     if corners != Some(None) {
@@ -5633,6 +5733,48 @@ struct How {
     order: f32,
 }
 
+/// Widescreen's cut of a room shown only in the picture's sides (`Cmd::sides`), in a pass drawing into `area`: the two
+/// side strips (x, y, width, height in the pass's pixels: left of the game's own screen and right of it, `strips` the
+/// screen's two sides as shares of the area's width; a pixel column the screen reaches into is in neither), and the
+/// area's own pixels, the scissor put back after it. None with no strips (`Renderer::side_strips`).
+fn side_cuts(strips: Option<[f32; 2]>, area: Area) -> Option<([[u32; 4]; 2], [u32; 4])> {
+    let [left, right] = strips?;
+    // (The screen's sides lie on whole pixels in the picture's own area: the small step keeps a float's error from
+    // moving one a pixel.)
+    let (x0, x1) = (area.x.floor().max(0.0), (area.x + area.width).ceil().max(0.0));
+    let (y0, y1) = (area.y.floor().max(0.0), (area.y + area.height).ceil().max(0.0));
+    let l = (area.x + left * area.width + 1e-3).floor().clamp(x0, x1);
+    let r = (area.x + right * area.width - 1e-3).ceil().clamp(x0, x1);
+    let rect = |a: f32, b: f32| [a as u32, y0 as u32, (b - a).max(0.0) as u32, (y1 - y0).max(0.0) as u32];
+    Some(([rect(x0, l), rect(r, x1)], rect(x0, x1)))
+}
+
+/// `draw` drawn in each of the side strips of `cut` alone (`side_cuts`; none: not drawn), within the pass's own
+/// scissor `within` when it has one (x, y, width, height), which is put back after it (else the area's own pixels).
+fn draw_beside(pass: &mut wgpu::RenderPass<'_>, cut: Option<([[u32; 4]; 2], [u32; 4])>, within: Option<[u32; 4]>, draw: impl Fn(&mut wgpu::RenderPass<'_>)) {
+    let Some((strips, whole)) = cut else { return };
+    let inside = |r: [u32; 4]| match within {
+        None => r,
+        Some(w) => {
+            let (x0, y0) = (r[0].max(w[0]), r[1].max(w[1]));
+            let (x1, y1) = ((r[0] + r[2]).min(w[0] + w[2]), (r[1] + r[3]).min(w[1] + w[3]));
+            [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+        }
+    };
+    let mut drawn = false;
+    for strip in strips.map(inside) {
+        if strip[2] > 0 && strip[3] > 0 {
+            pass.set_scissor_rect(strip[0], strip[1], strip[2], strip[3]);
+            draw(pass);
+            drawn = true;
+        }
+    }
+    let back = within.unwrap_or(whole);
+    if drawn && back[2] > 0 && back[3] > 0 {
+        pass.set_scissor_rect(back[0], back[1], back[2], back[3]);
+    }
+}
+
 /// The pixels of a picture of `size` the shown pass draws where the bars beside the game's screen are as the scene's
 /// pass clears them (`Renderer::shown_pass`): the game's screen `area`, with the pixels the grade's grey covers past it
 /// (x, y, width, height); none where that is the whole picture, or no pixel.
@@ -5666,6 +5808,7 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
     // (A frame with a light linked in the game's order by its own place: the parts' boxes for the order's picture.)
     scratch.boxing = scratch.lights_in_order && !frame.in_order.is_empty();
     scratch.kept_now = false;
+    scratch.sides_now = false;
     for (name, layer) in &frame.picture_layers {
         let id = resources.picture_id(name.as_str(), true);
         scratch.picture_layers.push((id, *layer));
@@ -5687,6 +5830,14 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
         (Some(pixel), Some(b)) => pixel.may_cover(rows, camera::box_corners(world, b)),
         (Some(_), None) => false,
     };
+    // The view test (the original's own saving, on the lens the picture is drawn with, so a wider picture is tested as
+    // wide as it is): a part whose box lies wholly outside the picture is not handed to the card. A part that casts a
+    // shadow in this picture stays, on the screen or off it: its shadow can fall on what is seen.
+    let view = if only.is_none() { scratch.view } else { None };
+    let off_screen = |world: &Transform, bounds: Option<&[f32; 6]>| view.is_some_and(|v| bounds.is_some_and(|b| !v.may_cover(rows, camera::box_corners(world, b))));
+    // And the fog's limit by the part's own box, as by the whole mesh's above (the original cut there face by face): a
+    // part wholly past it has every pixel cut, so it is not handed over either.
+    let unseen = |world: &Transform, bounds: Option<&[f32; 6]>| off_screen(world, bounds) || (view.is_some() && bounds.is_some_and(|b| past_fog(world, b)));
     // Each effect's shape; and how much nearer each thing's faces are drawn over faces of other things lying in their
     // plane (`InPlane`): of everything handed over, whether drawn in this picture or not.
     // The fire's flakes at its look's size, round its foot (`Flames`; the game's own at 100%).
@@ -5695,6 +5846,13 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
     let shapes: Vec<ItemShape> = frame.items.iter().map(|item| item_shape(item, &frame.camera, rows, sized.filter(|_| item.flame))).collect();
     let in_plane = InPlane::of(resources, frame, &shapes, &mut scratch.sheets, &mut scratch.placed, &mut scratch.in_plane);
     for (r, room) in frame.rooms.iter().enumerate() {
+        // (A room shown only in the picture's sides, or one that mends a hole in the set, is ours, not the game's: no
+        // part of the game's question about a pixel of its screen.)
+        let beside = frame.beside.contains(&room.id);
+        let ours = beside || frame.mended.contains(&room.id);
+        if ours && only.is_some() {
+            continue;
+        }
         let id = resources.mesh_id(room.mesh.as_str(), true);
         scratch.name(Thing::Room, room.id.0, Some(id), 0);
         let Some(mesh) = resources.mesh(id) else {
@@ -5711,13 +5869,16 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
         if let Some(l) = &mut scratch.looks {
             // (By the beam the rooms cast nothing: only characters and objects cast live, the world's light is fixed,
             // as Silent Hill 2 and 3.)
-            let casts = if l.beam.is_some() { 0 } else { crate::looks::CASTS };
+            // (Nor does a room shown only in the picture's sides: it is cut on the screen, not from the light.)
+            let casts = if l.beam.is_some() || ours { 0 } else { crate::looks::CASTS };
             l.now = [l.rooms.get(r).copied().unwrap_or(crate::looks::NO_PLACES), casts, 0, 0];
         }
         let how = How { blend: Blend::Opaque, lit: SURFACE, mark: NO_MARK, clipped: straddles(&room.world, &mesh.bounds), extra: [0.0, 0.0, 0.0, in_plane.sheets_of(Handed::Room, r, 0)], whole: None, order: centre_depth(rows, &room.world, &mesh.bounds) };
         scratch.kept_now = scratch.lights_kept_today.contains(&room.mesh.as_str());
+        scratch.sides_now = beside;
         let parts = mesh.parts.iter().enumerate().filter(|(_, p)| room.groups.contains(&p.group));
-        for (i, part) in parts.filter(|&(i, _)| reaches(&room.world, mesh.part_bounds[i].as_ref())) {
+        let casts = scratch.looks.as_ref().is_some_and(|l| l.now[1] & crate::looks::CASTS != 0);
+        for (i, part) in parts.filter(|&(i, _)| reaches(&room.world, mesh.part_bounds[i].as_ref()) && (casts || !unseen(&room.world, mesh.part_bounds[i].as_ref()))) {
             let geometry = Geometry::Mesh { mesh: id, first: part.first, count: part.count };
             let material = mesh.materials.get(part.material as usize);
             scratch.name(Thing::Room, room.id.0, Some(id), i as u32);
@@ -5725,6 +5886,8 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
             let (lights, in_order) = (scratch.light_records, scratch.in_order_draws);
             let bounds = mesh.part_bounds[i].as_ref().unwrap_or(&mesh.bounds);
             scratch.box_now = order_box(scratch.boxing, rows, &room.world, bounds, LINKED_ROOM - part.behind as f32);
+            // (The cutting program only for a part that itself reaches past the limit: the others have no pixel to cut.)
+            let how = How { clipped: how.clipped && straddles(&room.world, bounds), ..how };
             add_part(scratch, resources, (mesh, i), geometry, material, how, |s, texels, extra| {
                 s.record(rows_of(&room.world), colour, still, texels, extra)
             });
@@ -5739,6 +5902,7 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
                 scratch.floored += scratch.in_order_draws - in_order;
             }
         }
+        scratch.sides_now = false;
     }
     for (m, model) in frame.models.iter().enumerate() {
         let id = resources.mesh_id(model.mesh.as_str(), true);
@@ -5774,7 +5938,8 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
         }
         scratch.kept_now = scratch.lights_kept_today.contains(&model.mesh.as_str());
         let how = How { blend: model.look.blend, lit: SURFACE, mark: NO_MARK, clipped: straddles(&model.world, &mesh.bounds), extra: [0.0, 0.0, dither, in_plane.sheets_of(Handed::Model, m, 0)], whole: model.look.whole, order: centre_depth(rows, &model.world, &mesh.bounds) };
-        for (i, part) in mesh.parts.iter().enumerate().filter(|&(i, _)| reaches(&model.world, mesh.part_bounds[i].as_ref())) {
+        let casts = scratch.looks.as_ref().is_some_and(|l| l.now[1] & crate::looks::CASTS != 0);
+        for (i, part) in mesh.parts.iter().enumerate().filter(|&(i, _)| reaches(&model.world, mesh.part_bounds[i].as_ref()) && (casts || !unseen(&model.world, mesh.part_bounds[i].as_ref()))) {
             let geometry = Geometry::Mesh { mesh: id, first: part.first, count: part.count };
             let material = mesh.materials.get(part.material as usize);
             scratch.name(Thing::Model, model.id.0, Some(id), i as u32);
@@ -5782,6 +5947,7 @@ fn gather(scratch: &mut Scratch, resources: &mut Resources, frame: &Frame, rows:
             let (lights, in_order) = (scratch.light_records, scratch.in_order_draws);
             let bounds = mesh.part_bounds[i].as_ref().unwrap_or(&mesh.bounds);
             scratch.box_now = order_box(scratch.boxing, rows, &model.world, bounds, LINKED_OBJECT - part.behind as f32);
+            let how = How { clipped: how.clipped && straddles(&model.world, bounds), ..how };
             add_part(scratch, resources, (mesh, i), geometry, material, how, |s, texels, extra| {
                 s.record(rows_of(&model.world), [f, f, f, AVERAGE_SHARE], still, texels, extra)
             });
@@ -6761,7 +6927,7 @@ fn add_draw(
     let light_layer = light || scratch.light[3] > 0.5;
     // (A light drawn in Version 1's order: its solid texels too, `lights_in_order`.)
     let in_order = scratch.in_order_now && one_sided;
-    let opaque = Cmd { blend: Blend::Opaque, geometry, texels, record: 0, mark, cuts, one_sided, hold: 0, front, place, order: how.order, light, black: false, layer: light_layer, in_order, reach: scratch.box_now.0, latest: scratch.box_now.1 };
+    let opaque = Cmd { blend: Blend::Opaque, geometry, texels, record: 0, mark, cuts, one_sided, hold: 0, front, place, order: how.order, light, black: false, layer: light_layer, in_order, reach: scratch.box_now.0, latest: scratch.box_now.1, sides: scratch.sides_now };
     // A see-through shape in fog (a surface's see-through primitive where the game lays the fog as a layer of its own,
     // a lit item: a leaf quad), its fog's second write where its texels are clear (`fog_overlay`).
     let overlay = |scratch: &mut Scratch| {
@@ -6804,7 +6970,7 @@ fn add_draw(
     // (An effect the game links at a place of Version 1's order, `Frame::in_order`: its blend alone, its solid texels as
     // today's.)
     let in_order = scratch.in_order_now;
-    let cmd = Cmd { blend, geometry, texels, record: r, mark, cuts: true, one_sided, hold: 0, front, place, order: how.order, light, black: false, layer: light_layer, in_order, reach: scratch.box_now.0, latest: scratch.box_now.1 };
+    let cmd = Cmd { blend, geometry, texels, record: r, mark, cuts: true, one_sided, hold: 0, front, place, order: how.order, light, black: false, layer: light_layer, in_order, reach: scratch.box_now.0, latest: scratch.box_now.1, sides: scratch.sides_now };
     scratch.lists.blends.push(cmd);
 }
 

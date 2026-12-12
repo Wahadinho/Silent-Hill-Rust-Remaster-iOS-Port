@@ -7,6 +7,11 @@
 //!
 //! The device is opened as it is (4 channels at 48 kHz, else 2: the speaker alone): macOS answers the question for its
 //! formats with an error, so it is found by name among all the devices, not among the outputs (Version 1's finding).
+//!
+//! Let go, it stops at once (`Drop`): the sound library (cpal 0.15.3) never ends a stream on a device found by name,
+//! since its unplug watcher keeps the stream, so a dropped one played on beside the next opened, one more at every
+//! return to the game; past some number of them the game's sound went to the wrong one in pieces (measured Dec 10:
+//! footsteps cut, late or doubled). Stopped, it plays nothing; the library keeps its memory (about 40 kB).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -17,7 +22,7 @@ use super::feel::{CABLE_RATE, CablePlay, Sound};
 
 /// The DualSense's sound device, playing.
 pub struct Cable {
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
     broken: Arc<AtomicBool>,
     /// Opened with its 4 channels (the grips'); with 2 only the speaker plays.
     grips: bool,
@@ -46,7 +51,7 @@ impl Cable {
                     && stream.play().is_ok()
                 {
                     eprintln!("[feel] the DualSense's sound: {channels} channels at 48 kHz (1-2 the speaker, 3-4 the grips)");
-                    return Some(Cable { _stream: stream, broken, grips: channels == 4 });
+                    return Some(Cable { stream, broken, grips: channels == 4 });
                 }
             }
         }
@@ -61,5 +66,12 @@ impl Cable {
     /// It plays the grips (its 4 channels).
     pub fn grips(&self) -> bool {
         self.grips
+    }
+}
+
+impl Drop for Cable {
+    /// The stream stopped before it goes: dropped alone it would play on (the module's note).
+    fn drop(&mut self) {
+        let _ = self.stream.pause();
     }
 }

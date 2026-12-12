@@ -43,6 +43,8 @@ pub struct TwoD {
     /// how many of the screen's pixels the picture's 4:3 is tall, as the drawing last found it (0: not known).
     pub picture: gpu::picture::Picture,
     pub screen_lines: u32,
+    /// The picture's own size (beside the window's side bars), as the drawing last found it (0: not known).
+    pub screen_size: [u32; 2],
     /// That step was on a settings page (the game's Options; on its Brightness screen and Graphics page Show the game
     /// puts play's last picture behind it: game screens show_game.rs): not play, so the window never holds it while
     /// programs are made (window.rs `ready_for`).
@@ -118,8 +120,13 @@ pub struct Play {
     settings: Settings,
     saves: Saves,
     mixer: Mixer,
+    /// The original's sound as last told to the sound (the Options' Sound row; off: Clear, as the sound starts).
+    sound_original: bool,
     pub two: Shared2d,
     pub sound: SoundOut,
+    /// A check run's stand-in for the sound device (headless.rs, SH_SOUND_STANDIN): each step also handed to the
+    /// device's own parts, as the window hands it; none in the game.
+    pub stand_in: Option<engine_sound::device::Device>,
     /// Game frames run so far (read by a recorded controller list).
     pub frames_run: Rc<Cell<u64>>,
     pub costs: StepCosts,
@@ -179,6 +186,13 @@ impl Play {
         world.window.frame_rate = engine::window::FrameRate::from_settings(&settings);
         world.window.readout = engine::window::Readout::from_settings(&settings);
         world.window.readout_side = engine::window::Side::from_settings(&settings);
+        world.speaker_off = game::speaker_off(&settings);
+        world.sound_original = game::sound_original(&settings);
+        // Sound: Original's data set, in the records (made with them from the disc, records.rs); SH_ORIGINAL_SET, a
+        // check's own folder, before it. Absent, Clear plays (sound::original::give_set).
+        let set = std::env::var_os("SH_ORIGINAL_SET").map_or_else(|| data.join(game::sound::original_set::FOLDER), std::path::PathBuf::from);
+        game::sound::original::give_set(&mut world, game::sound::original::load_set(&set));
+        game::sound::drive::give_set(&mut world, &set);
         let (readout, readout_side) = (world.window.readout, world.window.readout_side);
         let picture = world.picture;
         // The game's button icons (its file 1920), for the X note.
@@ -189,6 +203,7 @@ impl Play {
             settings,
             saves,
             mixer: Mixer::new(GAME_FRAME),
+            sound_original: false,
             two: Rc::new(RefCell::new(TwoD {
                 canvas: Canvas::new(game::FIRST_SCREEN),
                 shown: Canvas::new(game::FIRST_SCREEN),
@@ -199,6 +214,7 @@ impl Play {
                 hdr_screen: false,
                 picture,
                 screen_lines: 0,
+                screen_size: [0, 0],
                 settings_page: false,
                 preparing: None,
                 preparing_first: false,
@@ -216,6 +232,7 @@ impl Play {
                 looks_file: None,
             })),
             sound,
+            stand_in: None,
             frames_run: Rc::new(Cell::new(0)),
             costs: StepCosts::default(),
             waited: None,
@@ -294,6 +311,12 @@ impl Play {
     /// (game::files `drawn_with_their_files`), on the card at the step boundary that shows the load done.
     pub fn draw_with(&mut self, drawing: Box<dyn engine::loads::Drawing>) {
         self.loads.draw_with(game::files::drawn_with_their_files(self.world.data.clone(), drawing));
+    }
+
+    /// Every step boundary waits for the loads for the drawing alone (engine::loads `request_drawn`) as for the game's
+    /// own: a check's run, so its pictures are the same every run (the window never waits for them).
+    pub fn wait_for_drawn(&mut self) {
+        self.loads.wait_for_drawn();
     }
 
     /// The steps wait for the loads asked before them aside from here on (`Game::ready`), `reader` telling when what
@@ -403,6 +426,12 @@ impl Play {
         self.world.window.take()
     }
 
+    /// The controller's own speaker silenced (the Options' Speaker row Off): the sounds it plays too play there on
+    /// none of it (feel.rs `Steps`).
+    pub fn speaker_off(&self) -> bool {
+        self.world.speaker_off
+    }
+
     /// The controller plays `table`'s sounds too (none: none).
     pub fn sounds_on_controller(&mut self, table: Vec<(u16, [f32; 2])>) {
         game::sound::on_controller(&mut self.world, table);
@@ -473,10 +502,11 @@ impl Game for Play {
             frame.pads
         };
         let mut two = self.two.borrow_mut();
-        let TwoD { canvas, shown, textures, brightness_level, black_level, hdr, hdr_screen, picture, screen_lines, settings_page, preparing, preparing_first, making, version, programs_made, calm, note, readout, readout_side, readout_no_room, .. } = &mut *two;
+        let TwoD { canvas, shown, textures, brightness_level, black_level, hdr, hdr_screen, picture, screen_lines, screen_size, settings_page, preparing, preparing_first, making, version, programs_made, calm, note, readout, readout_side, readout_no_room, .. } = &mut *two;
         self.world.hdr_screen = *hdr_screen;
         self.world.window.readout_no_room = *readout_no_room;
         self.world.screen_lines = *screen_lines;
+        self.world.screen_size = *screen_size;
         self.world.preparing = *preparing;
         self.world.preparing_first = *preparing_first;
         self.world.making = *making;
@@ -519,6 +549,9 @@ impl Game for Play {
         }
         // What comes with the step's sound for the controller's grips (feel.rs `WithSound`).
         self.with_sound.step(&mut self.world, &self.mixer);
+        // The Options' Sound row: with Original heard (its data set there, no fault in its copy) the device plays
+        // Original's samples; else Clear's.
+        self.sound_original = game::sound::original::heard(&self.world);
         let commands = self.mixer.end_step();
         self.costs.step.add(started.elapsed());
         if let Some(line) = &mut self.named {
@@ -537,10 +570,21 @@ impl Game for Play {
             }
         }
 
+        // With Original the device plays the samples Original made in the step (taken each step, sent while the row is
+        // on Original); a run without a device keeps them for its file (headless.rs), unless a stand-in device takes them.
         match &mut self.sound {
-            SoundOut::Offline(steps) => steps.push(commands),
-            SoundOut::Device(device) => device.send(commands, self.mixer.samples(), self.mixer.streams()),
-            SoundOut::Off => {}
+            SoundOut::Offline(steps) => {
+                if let Some(device) = &mut self.stand_in {
+                    let made = game::sound::original::take_samples(&mut self.world);
+                    device.send(commands.clone(), self.mixer.samples(), self.mixer.streams(), self.sound_original.then_some(made));
+                }
+                steps.push(commands);
+            }
+            SoundOut::Device(device) => {
+                let made = game::sound::original::take_samples(&mut self.world);
+                device.send(commands, self.mixer.samples(), self.mixer.streams(), self.sound_original.then_some(made));
+            }
+            SoundOut::Off => drop(game::sound::original::take_samples(&mut self.world)),
         }
         self.frames_run.set(self.frames_run.get() + 1);
         match step {
@@ -565,6 +609,22 @@ impl Game for Play {
 /// its status screen, from its loading to its return to play (its results screen, after the end, leads to the title
 /// instead), and its paper map. Those steps run in place of play's and leave to it, so nothing of the world moves
 /// meanwhile.
+impl Play {
+    /// What Sound: Original made and said since the last call: its notes (for the comparison), its samples at 44,100,
+    /// and its ticks run and lost.
+    pub fn original_out(&mut self) -> (Vec<String>, Vec<[i16; 2]>, (u64, u64)) {
+        let notes = game::sound::original::take_notes(&mut self.world)
+            .into_iter()
+            .map(|n| match n.from {
+                game::sound::notes::exact::From::Tick { number, began } => format!("T {number} {began} {} {}", n.at, n.what),
+                game::sound::notes::exact::From::Main { frame, began } => format!("M {frame} {began} {} {}", n.at, n.what),
+            })
+            .collect();
+        let samples = game::sound::original::take_samples(&mut self.world);
+        (notes, samples, game::sound::original::ticks(&self.world))
+    }
+}
+
 fn world_paused(w: &World) -> bool {
     use game::GameState;
     use game::screens::inventory::step;

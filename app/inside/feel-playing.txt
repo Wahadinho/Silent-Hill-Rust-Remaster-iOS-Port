@@ -8,9 +8,9 @@ handgun: style haptic, strength 120, left 100, right 100, sharp 4, ring 138, lig
 shotgun: style haptic, strength 153, left 24, right 100, sharp 5, ring 150, light yellow, pulse 77
 rifle: style haptic, strength 140, left 76, right 100, sharp 4, ring 480, light yellow, pulse 100
 hyper-blaster: style haptic, strength 38, left 100, right 100, sharp 38, ring 138, light yellow, pulse 100
-knife: style haptic, strength 98, left 100, right 100, sharp 44, ring 88, light none, pulse 60
-steel-pipe: style haptic, strength 136, left 100, right 100, sharp 60, ring 287, light none, pulse 60
-hammer: style classic, strength 100, left 100, right 100, sharp 50, ring 80, light none, pulse 60
+knife: style haptic, strength 84, left 100, right 100, sharp 44, ring 55, light none, pulse 60
+steel-pipe: style haptic, strength 56, left 100, right 100, sharp 54, ring 287, light none, pulse 60
+hammer: style classic, strength 59, left 100, right 100, sharp 50, ring 80, light none, pulse 60
 axe: style haptic, strength 136, left 100, right 100, sharp 60, ring 287, light none, pulse 60
 katana: style haptic, strength 40, left 100, right 100, sharp 15, ring 174, light none, pulse 60
 kick: style classic, strength 59, left 100, right 100, sharp 36, ring 202, light none, pulse 60
@@ -18,7 +18,7 @@ chainsaw: style classic, strength 100, left 100, right 100, sharp 50, ring 80, l
 rock-drill: style classic, strength 100, left 100, right 100, sharp 50, ring 80, light none, pulse 60
 grabbed: style classic, strength 60, left 100, right 100, sharp 50, ring 80, light none, pulse 60
 hit: style classic, strength 60, left 100, right 100, sharp 10, ring 120, light red, pulse 100
-heartbeat-60: style haptic, strength 30, left 100, right 100, sharp 2, ring 60, light red, pulse 100
+heartbeat-60: style haptic, strength 46, left 100, right 100, sharp 2, ring 60, light red, pulse 100
 heartbeat-30: style haptic, strength 46, left 100, right 100, sharp 4, ring 20, light red, pulse 100
 heartbeat-near-death: style haptic, strength 95, left 100, right 100, sharp 0, ring 11, light red, pulse 100
 stumble: style classic, strength 100, left 100, right 100, sharp 50, ring 80, light none, pulse 60
@@ -32,24 +32,24 @@ other: style classic, strength 100, left 100, right 100, sharp 50, ring 80, ligh
 # A sound of the game on the controller (the Mac plays it as always): speaker %, feel % (felt in the grips);
 # its own feel in the grips each time it plays: shape off/tap/double-tap/rising/falling/buzz, strength %,
 # tone 0-100 (30 to 300 Hz), length ms, left and right grip %.
-sound radio-static: speaker 97, feel 200, shape buzz, strength 22, tone 100, length 1070, left 100, right 100
-sound radio-interference: speaker 100, feel 121, shape buzz, strength 20, tone 100, length 1100, left 100, right 100
+sound radio-static: speaker 121, feel 200, shape buzz, strength 19, tone 63, length 1070, left 100, right 100
+sound radio-interference: speaker 100, feel 200, shape buzz, strength 16, tone 63, length 1070, left 100, right 100
 sound handgun: speaker 100, feel 151, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound shotgun: speaker 136, feel 100, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound rifle: speaker 200, feel 140, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound hyper-blaster: speaker 68, feel 77, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound step-concrete: speaker 88, feel 117, shape tap, strength 5, tone 40, length 160, left 100, right 100
-sound step-grass: speaker 96, feel 119, shape tap, strength 9, tone 67, length 200, left 100, right 100
+sound step-concrete: speaker 88, feel 141, shape tap, strength 8, tone 40, length 160, left 100, right 100
+sound step-grass: speaker 96, feel 119, shape tap, strength 26, tone 67, length 200, left 100, right 100
 sound step-metal: speaker 122, feel 200, shape double-tap, strength 24, tone 40, length 200, left 100, right 100
-sound step-floor-a: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound step-floor-b: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound step-floor-c: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-floor-a: speaker 184, feel 200, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-floor-b: speaker 197, feel 192, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-floor-c: speaker 200, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound handgun-reload: speaker 90, feel 91, shape tap, strength 130, tone 61, length 50, left 47, right 100
 sound handgun-empty: speaker 81, feel 105, shape double-tap, strength 32, tone 64, length 30, left 0, right 100
-sound shotgun-reload: speaker 0, feel 0, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound shotgun-reload: speaker 105, feel 134, shape rising, strength 15, tone 20, length 73, left 100, right 100
 sound shotgun-empty: speaker 113, feel 98, shape tap, strength 100, tone 29, length 105, left 100, right 100
-sound rifle-reload: speaker 0, feel 0, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound rifle-empty: speaker 0, feel 0, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound rifle-reload: speaker 153, feel 146, shape double-tap, strength 100, tone 40, length 200, left 100, right 100
+sound rifle-empty: speaker 171, feel 200, shape double-tap, strength 70, tone 37, length 170, left 100, right 100
 sound bullet-hit: speaker 0, feel 0, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound knife-swing: speaker 60, feel 0, shape falling, strength 50, tone 45, length 108, left 100, right 100
 sound pipe-swing: speaker 60, feel 0, shape off, strength 100, tone 40, length 200, left 100, right 100
@@ -70,13 +70,13 @@ sound menu-confirm: speaker 0, feel 0, shape tap, strength 25, tone 11, length 2
 sound menu-cancel: speaker 0, feel 0, shape falling, strength 28, tone 8, length 22, left 100, right 100
 sound game-start: speaker 0, feel 0, shape rising, strength 52, tone 17, length 285, left 100, right 100
 sound step-1389: speaker 109, feel 164, shape double-tap, strength 56, tone 33, length 200, left 100, right 100
-sound step-1543: speaker 122, feel 200, shape double-tap, strength 24, tone 40, length 200, left 100, right 100
+sound step-1543: speaker 122, feel 151, shape double-tap, strength 24, tone 40, length 200, left 100, right 100
 sound step-1557: speaker 122, feel 200, shape double-tap, strength 24, tone 40, length 200, left 100, right 100
-sound step-1388: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-1388: speaker 197, feel 85, shape off, strength 100, tone 40, length 200, left 100, right 100
 sound step-1346: speaker 122, feel 200, shape double-tap, strength 24, tone 40, length 200, left 100, right 100
-sound step-1565: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound step-1600: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
-sound step-1608: speaker 0, feel 40, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-1565: speaker 197, feel 192, shape off, strength 100, tone 40, length 200, left 100, right 100
+sound step-1600: speaker 197, feel 192, shape double-tap, strength 20, tone 40, length 200, left 100, right 100
+sound step-1608: speaker 197, feel 192, shape double-tap, strength 52, tone 40, length 200, left 100, right 100
 # A gun's R2 (the adaptive trigger): pull off (as the controls set R2), resist or gun (it gives way), its
 # start and give-way zones (0 the top of the pull .. 9 its end), force 1-8; on each shot a kick 0-8
 # (0 none), its buzz Hz and length ms.

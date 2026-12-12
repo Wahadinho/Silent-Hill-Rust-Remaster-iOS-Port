@@ -61,6 +61,12 @@ pub trait Drawing {
 
     /// Waits (up to `deadline`) until every record asked is on the card; how many were still out when it began.
     fn settle(&self, deadline: Duration) -> usize;
+
+    /// The game reads record `name` for the drawing alone (`Loads::request_drawn`: the farther drawing's chunks): what
+    /// the drawing draws of it is read too, and nothing waits for it (it is drawn once it is in). Nothing by default.
+    fn ask_drawn(&self, name: &str) {
+        let _ = name;
+    }
 }
 
 /// The step boundary's wait for the drawing's records: how many were still out, and how long it took.
@@ -70,9 +76,13 @@ pub struct DrawingWait {
     pub took: Duration,
 }
 
-/// A load asked for, numbered from 0 in the order asked (the same every run).
+/// A load asked for, numbered from 0 in the order asked (the same every run). A load for the drawing alone
+/// (`Loads::request_drawn`) is numbered apart, from `DRAWN` on, so the game's own loads keep their numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LoadId(pub u64);
+
+/// The first number of the loads for the drawing alone.
+const DRAWN: u64 = 1 << 63;
 
 /// A record the loads can hand over: the folder of its kind and how it is made from the bytes of its file.
 pub trait FromRecord: Sized + Send + 'static {
@@ -110,12 +120,14 @@ fn make<T: FromRecord>(bytes: &[u8]) -> io::Result<Box<dyn Any + Send>> {
     T::from_bytes(bytes).map(|record| Box::new(record) as Box<dyn Any + Send>)
 }
 
-/// A load for the loader threads: its id, its name, how its record is made and the kind it is made as.
+/// A load for the loader threads: its id, its name, how its record is made, the kind it is made as, and the folder it
+/// is read from when not the records' (`Loads::request_from`).
 struct Job {
     id: LoadId,
     name: String,
     make: Make,
     kind: &'static str,
+    from: Option<PathBuf>,
 }
 
 /// The loads service.
@@ -140,6 +152,13 @@ pub struct Loads {
     drawing: Option<Box<dyn Drawing>>,
     /// The last step boundary's wait for the drawing's records.
     drawing_wait: DrawingWait,
+    /// The loads for the drawing alone (`request_drawn`): the next one's number (from `DRAWN`), their own loader
+    /// thread (so they never hold a load of the game's), those asked and not done yet, and whether a step boundary
+    /// waits for them (a check's run, so its pictures are the same every run; the window never does).
+    drawn_next: u64,
+    drawn_loader: Option<Loader>,
+    drawn_out: BTreeSet<LoadId>,
+    drawn_waited: bool,
 }
 
 struct Loader {
@@ -161,6 +180,10 @@ impl Loads {
             unread: BTreeMap::new(),
             drawing: None,
             drawing_wait: DrawingWait::default(),
+            drawn_next: DRAWN,
+            drawn_loader: None,
+            drawn_out: BTreeSet::new(),
+            drawn_waited: false,
         }
     }
 
@@ -186,17 +209,57 @@ impl Loads {
         if let Some(drawing) = &self.drawing {
             drawing.ask(name);
         }
+        self.ask::<T>(name, None)
+    }
+
+    /// Asks for record `name` (`<kind>/<name>`) of the records' kind kept in folder `from` in place of the records' own
+    /// (a set of its own beside them: Sound: Original's), as `request`: made as a `T` by a loader thread, numbered
+    /// with the game's loads and done at the next `settle`. Nothing of it is drawn, so the drawing is not told.
+    pub fn request_from<T: FromRecord>(&mut self, from: &Path, name: &str) -> LoadId {
+        self.ask::<T>(name, Some(from.to_path_buf()))
+    }
+
+    /// A load of the game's asked: numbered, waited for at the next `settle`, read from `from` or the records.
+    fn ask<T: FromRecord>(&mut self, name: &str, from: Option<PathBuf>) -> LoadId {
         let id = LoadId(self.next);
         self.next += 1;
         self.out.insert(id);
         self.names.insert(id, name.to_string());
-        let job = Job { id, name: name.to_string(), make: make::<T>, kind: T::KIND };
+        let job = Job { id, name: name.to_string(), make: make::<T>, kind: T::KIND, from };
         let sent = self.loader().jobs.send(job);
         if sent.is_err() {
             eprintln!("[loads] the loader thread stopped: {name} done with nothing");
             self.back.insert(id, None);
         }
         id
+    }
+
+    /// Asks for record `name` (`<kind>/<name>`) for the drawing alone (the farther drawing's chunks: never one the
+    /// game's rules read), made as a `T` by a loader thread of its own: no step boundary waits for it (unless
+    /// `wait_for_drawn`), and it is done at the first boundary after it is in. What the drawing draws of it is asked
+    /// with it, and nothing waits for that either. The game's own loads keep their numbers.
+    pub fn request_drawn<T: FromRecord>(&mut self, name: &str) -> LoadId {
+        if let Some(drawing) = &self.drawing {
+            drawing.ask_drawn(name);
+        }
+        let id = LoadId(self.drawn_next);
+        self.drawn_next += 1;
+        self.drawn_out.insert(id);
+        let job = Job { id, name: name.to_string(), make: make::<T>, kind: T::KIND, from: None };
+        let dir = &self.dir;
+        let loader = self.drawn_loader.get_or_insert_with(|| start_loader(dir, 1, "drawn loader"));
+        if loader.jobs.send(job).is_err() {
+            eprintln!("[loads] the drawing's loader thread stopped: {name} done with nothing");
+            self.drawn_out.remove(&id);
+            self.done.insert(id, None);
+        }
+        id
+    }
+
+    /// Every step boundary from now on waits for the loads for the drawing alone asked before it, as for the game's
+    /// own (a check's run: its pictures the same every run, however fast the disk is).
+    pub fn wait_for_drawn(&mut self) {
+        self.drawn_waited = true;
     }
 
     /// Record `record` made in memory handed to the drawing under `name` (`<kind>/<name>`), as if read from the
@@ -211,6 +274,9 @@ impl Loads {
 
     /// Load `id` is done (shown at a `settle`; a load taken stays done).
     pub fn is_done(&self, id: LoadId) -> bool {
+        if id.0 >= DRAWN {
+            return id.0 < self.drawn_next && !self.drawn_out.contains(&id);
+        }
         id.0 < self.next && !self.out.contains(&id)
     }
 
@@ -255,6 +321,7 @@ impl Loads {
     pub fn settle(&mut self) {
         let deadline = Instant::now() + SETTLE_DEADLINE;
         self.settle_loads(deadline);
+        self.settle_drawn(deadline);
         self.drawing_wait = match &self.drawing {
             Some(drawing) => {
                 let started = Instant::now();
@@ -315,31 +382,56 @@ impl Loads {
         Stream { ready: taken, next: 0, ended: false }
     }
 
+    /// The loads for the drawing alone that came in, shown done (the game's waited for already): waited for as the
+    /// game's are when a check's run asked it (`wait_for_drawn`), else only those in now.
+    fn settle_drawn(&mut self, deadline: Instant) {
+        let Some(loader) = &self.drawn_loader else { return };
+        while !self.drawn_out.is_empty() {
+            let answer = if self.drawn_waited {
+                match loader.answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(answer) => answer,
+                    Err(_) => break,
+                }
+            } else {
+                match loader.answers.try_recv() {
+                    Ok(answer) => answer,
+                    Err(_) => break,
+                }
+            };
+            let (id, brought) = answer;
+            self.drawn_out.remove(&id);
+            self.done.insert(id, brought);
+        }
+    }
+
     fn loader(&mut self) -> &Loader {
         let dir = &self.dir;
-        self.loader.get_or_insert_with(|| {
-            let (jobs, inbox) = mpsc::channel::<Job>();
-            let inbox = Arc::new(Mutex::new(inbox));
-            let (outbox, answers) = mpsc::channel();
-            for _ in 0..loaders() {
-                let (inbox, outbox, dir) = (inbox.clone(), outbox.clone(), dir.clone());
-                std::thread::Builder::new()
-                    .name("loader".into())
-                    .spawn(move || {
-                        loop {
-                            // The next job (the inbox let go before it is made); none: the loads are gone.
-                            let job = inbox.lock().ok().and_then(|jobs| jobs.recv().ok());
-                            let Some(job) = job else { return };
-                            if outbox.send((job.id, read(&dir, &job))).is_err() {
-                                return;
-                            }
-                        }
-                    })
-                    .expect("the loader thread starts");
-            }
-            Loader { jobs, answers }
-        })
+        self.loader.get_or_insert_with(|| start_loader(dir, loaders(), "loader"))
     }
+}
+
+/// `count` loader threads named `name`, reading the records under `dir`, each job's answer sent back as it is made.
+fn start_loader(dir: &Path, count: usize, name: &str) -> Loader {
+    let (jobs, inbox) = mpsc::channel::<Job>();
+    let inbox = Arc::new(Mutex::new(inbox));
+    let (outbox, answers) = mpsc::channel();
+    for _ in 0..count {
+        let (inbox, outbox, dir) = (inbox.clone(), outbox.clone(), dir.to_path_buf());
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                loop {
+                    // The next job (the inbox let go before it is made); none: the loads are gone.
+                    let job = inbox.lock().ok().and_then(|jobs| jobs.recv().ok());
+                    let Some(job) = job else { return };
+                    if outbox.send((job.id, read(&dir, &job))).is_err() {
+                        return;
+                    }
+                }
+            })
+            .expect("the loader thread starts");
+    }
+    Loader { jobs, answers }
 }
 
 impl fmt::Debug for Loads {
@@ -351,7 +443,7 @@ impl fmt::Debug for Loads {
 /// A load read and made on a loader thread: its record, or nothing (a missing record quietly, any other failure
 /// told).
 fn read(dir: &Path, job: &Job) -> Brought {
-    let bytes = match read_bytes(dir, &job.name) {
+    let bytes = match read_bytes(job.from.as_deref().unwrap_or(dir), &job.name) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
@@ -490,6 +582,58 @@ mod tests {
         assert_eq!(loads.take::<Note>(a), Some(Note("first".into())));
         assert!(!loads.is_done(LoadId(2)), "never asked");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A load for the drawing alone: numbered apart (the game's loads keep 0, 1, ...), never counted as waiting, done at a
+    /// boundary once it is in; a check's run (`wait_for_drawn`) waits for it at the next boundary.
+    #[test]
+    fn a_load_for_the_drawing_alone_is_numbered_apart_and_not_waited_for() {
+        let dir = folder("drawn", &[("a", b"first"), ("b", b"second")]);
+        let mut loads = Loads::new(&dir);
+        let drawn = loads.request_drawn::<Note>("notes/a");
+        let game = loads.request::<Note>("notes/b");
+        assert_eq!(game, LoadId(0), "the game's own numbers unchanged");
+        assert_ne!(drawn, game);
+        assert_eq!(loads.waiting(), 1, "only the game's load waited for");
+        assert!(!loads.is_done(drawn));
+        // Done at the first boundary after it is in (here, given time to come in).
+        let mut boundaries = 0;
+        while !loads.is_done(drawn) {
+            std::thread::sleep(Duration::from_millis(5));
+            loads.settle();
+            boundaries += 1;
+            assert!(boundaries < 400, "never came in");
+        }
+        assert_eq!(loads.take::<Note>(drawn), Some(Note("first".into())));
+        assert_eq!(loads.take::<Note>(game), Some(Note("second".into())));
+        // Waited for: done at the very next boundary.
+        loads.wait_for_drawn();
+        let again = loads.request_drawn::<Note>("notes/b");
+        loads.settle();
+        assert!(loads.is_done(again));
+        assert_eq!(loads.take::<Note>(again), Some(Note("second".into())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record asked from a folder of its own (`request_from`): read from there, not from the records, numbered with
+    /// the game's loads and done at the same step boundary.
+    #[test]
+    fn a_record_from_a_folder_of_its_own() {
+        let records = folder("records", &[("a", b"the records' own")]);
+        let other = folder("other", &[("a", b"the other folder's")]);
+        let mut loads = Loads::new(&records);
+        let own = loads.request::<Note>("notes/a");
+        let from = loads.request_from::<Note>(&other, "notes/a");
+        assert_eq!((own, from), (LoadId(0), LoadId(1)));
+        assert!(!loads.is_done(from), "not before the boundary");
+        loads.settle();
+        assert_eq!(loads.take::<Note>(from), Some(Note("the other folder's".into())));
+        assert_eq!(loads.take::<Note>(own), Some(Note("the records' own".into())));
+        let missing = loads.request_from::<Note>(&other, "notes/b");
+        loads.settle();
+        assert!(loads.is_done(missing) && loads.take::<Note>(missing).is_none());
+        let _ = std::fs::remove_dir_all(&records);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// A name with no record, a missing folder, or bytes that are not the record: done, nothing to take.

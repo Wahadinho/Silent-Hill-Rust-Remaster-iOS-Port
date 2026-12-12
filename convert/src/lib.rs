@@ -25,6 +25,7 @@ mod meshes;
 mod models;
 mod movie_pictures;
 mod movies;
+mod original_set;
 mod credits;
 mod items_text;
 mod paper_maps;
@@ -106,6 +107,19 @@ pub fn convert_told(d: &Disc, data: &Path, tell: &dyn Fn(usize, usize) -> Result
         convert_into(d, into, tell)?;
         disc::mark_converted(&d.state, into)
     })
+}
+
+/// Converts the disc at `disc` into the data set for "Sound: Original" under `out` (`original_set`), a step of its own
+/// beside the records, which it leaves as they are: identified first, built beside `out` and moved into place whole.
+pub fn convert_original(disc: &Path, out: &Path) -> Result<(), String> {
+    let d = Disc::identify(disc).map_err(|r| r.to_string())?;
+    convert_set(&d, out)
+}
+
+/// As `convert_original`, for the disc `d` already identified: the set built beside `out` and moved into place whole
+/// (a failed or cut build leaves `out` as it was).
+pub fn convert_set(d: &Disc, out: &Path) -> Result<(), String> {
+    build_in_place(out, |into| original_set::convert(d, into))
 }
 
 /// A step of the conversion: some records of the disc under the folder.
@@ -192,8 +206,18 @@ pub fn left_by_ended_runs(dir: &Path, prefix: &str, running: &dyn Fn(u32) -> boo
 /// What reads cut hard (force quit, crash, power cut) left beside `data`: `build_in_place`'s folders of a process that
 /// runs no longer (`running`; a running one's, another copy's or a command line's read, are left to it). A part folder
 /// (a read not finished) is removed; an old folder (the earlier records, a read cut between its two moves) is removed
-/// while `data` is there, else kept (then it may be the only whole copy). What was found, said.
+/// while `data` is there, else kept (then it may be the only whole copy). The same inside `data` for Sound: Original's
+/// set (`game::sound::original_set::FOLDER`, built the same way). What was found, said.
 pub fn sweep(data: &Path, running: &dyn Fn(u32) -> bool) -> Vec<String> {
+    let mut said = sweep_beside(data, running);
+    if data.is_dir() {
+        said.extend(sweep_beside(&data.join(game::sound::original_set::FOLDER), running));
+    }
+    said
+}
+
+/// `sweep` for the folders beside one folder built whole (`data`).
+fn sweep_beside(data: &Path, running: &dyn Fn(u32) -> bool) -> Vec<String> {
     let dir = data.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut said = Vec::new();
     for what in ["part", "old"] {

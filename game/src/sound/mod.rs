@@ -7,8 +7,11 @@
 //! note gets a voice of its own; the mixer has no cap.
 
 pub mod ambience;
+pub mod drive;
 pub mod notes;
 pub mod nowhere;
+pub mod original;
+pub mod original_set;
 pub mod radio;
 pub mod requests;
 pub mod song;
@@ -25,6 +28,17 @@ pub struct Sound {
     pub voices: notes::Voices,
     /// The sounds the controller plays too (the owner's controller feel; never read by the game's rules).
     pub controller: OnController,
+    /// Sound: Original's own copy of the driver's state (`original`), running from power-on in both settings when its
+    /// data set is there; never read by the game's rules, and not among the named values.
+    pub original: Option<Box<original::Original>>,
+    /// Original's data set from the disc, as the app hands it over (None: absent).
+    pub original_set: Option<std::sync::Arc<original::SetData>>,
+    /// A fault in Original's copy let it go for good (`original::guarded`): the game goes on with Clear.
+    pub original_failed: bool,
+    /// Sound: Original's pacing of the spoken lines and streamed music: the drive (`drive`), and the set's streams as
+    /// the app hands them over (None: absent, Original keeps Clear's pacing). Never read by the game with Clear.
+    pub drive: drive::Drive,
+    pub streams: Option<std::sync::Arc<drive::StreamSet>>,
 }
 
 /// The game's sounds the controller plays too (the app's table, from the owner's controller feel): each one's share on
@@ -64,7 +78,8 @@ pub fn run_tasks(world: &mut World, services: &mut Services<'_>) {
 
 /// The song player's ticks that fall in this frame, each voice command at its tick's time inside the frame.
 pub fn run_ticks(world: &mut World, services: &mut Services<'_>) {
-    notes::run_ticks(world, services)
+    notes::run_ticks(world, services);
+    original::frame_end(world, services);
 }
 
 /// The sound is idle: no voice line playing, nothing loading, no task waiting (the game asks whether its sound tasks

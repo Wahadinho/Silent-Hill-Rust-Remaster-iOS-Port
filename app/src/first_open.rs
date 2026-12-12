@@ -141,6 +141,15 @@ pub fn choose_words(converted_before: bool, unread: Option<&str>) -> (&'static s
     }
 }
 
+/// Whether preparing the game under `data` needs the disc (then the window asks for it, and the game is prepared again
+/// whole from it: records.rs): its records are not current (an earlier version's, or none), Sound: Original's set is
+/// not in them, or the game prepared does not read at this open (`unread`). A game that wants only its light and shade
+/// made (its version changed, or never finished) gets it without the disc: a version that needs nothing new from the
+/// disc never asks for it.
+pub fn needs_disc(data: &Path, unread: bool) -> bool {
+    unread || !convert::is_current(data) || !crate::records::set_current(data)
+}
+
 /// How preparing's end is taken: a failure with no disc needed (the records current, so what failed was the light and
 /// shade: its thread stopped, or never started) is the light and shade not prepared, offered to play without it as
 /// such; there is no disc to choose again.
@@ -435,25 +444,41 @@ impl Work {
 
 /// The preparing thread runs now (from its start to its end: it writes into the app folder).
 static PREPARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Uninstall was answered yes while preparing ran (`uninstall_after_preparing`).
+/// Uninstall was answered yes while preparing ran (`uninstall_after_preparing`), and whether its way keeps the saves.
 static UNINSTALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UNINSTALL_KEEPS_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Uninstall answered yes (uninstall.rs; the menu item answers while the first open's window waits). True: preparing
-/// runs now, so the first open's window stops it, waits for the step under way to end, then removes the app and quits
-/// (O49, F81: preparing writes its records into the app folder, and would make it again after it went). False: nothing
-/// prepares now: the app is removed at once.
-pub fn uninstall_after_preparing() -> bool {
+/// Uninstall answered yes, the way chosen `way` (uninstall.rs; the menu item answers while the first open's window
+/// waits). True: preparing runs now, so the first open's window stops it, waits for the step under way to end, then
+/// removes what the way removes and quits (O49, F81: preparing writes its records into the app folder, and would make
+/// them again after they went). False: nothing prepares now: the app is removed at once.
+pub fn uninstall_after_preparing(way: crate::uninstall::Way) -> bool {
     use std::sync::atomic::Ordering;
     if !PREPARING.load(Ordering::Relaxed) {
         return false;
     }
+    UNINSTALL_KEEPS_SAVES.store(way == crate::uninstall::Way::KeepSaves, Ordering::Relaxed);
     UNINSTALL.store(true, Ordering::Relaxed);
     true
 }
 
-/// What the first open's window says while it waits to uninstall: its line and words.
-const UNINSTALLING: (&str, &str) =
-    ("Uninstalling", "Finishing the step under way, then the Remaster and everything it keeps on this Mac for you are removed.");
+/// The way Uninstall was answered with while preparing ran.
+fn uninstall_way() -> crate::uninstall::Way {
+    if UNINSTALL_KEEPS_SAVES.load(std::sync::atomic::Ordering::Relaxed) { crate::uninstall::Way::KeepSaves } else { crate::uninstall::Way::Everything }
+}
+
+/// What the first open's window says while it waits to uninstall the way `way`: its line and words.
+fn uninstalling_words(way: crate::uninstall::Way) -> (&'static str, &'static str) {
+    match way {
+        crate::uninstall::Way::Everything => {
+            ("Uninstalling", "Finishing the step under way, then the Remaster and everything it keeps on this Mac for you are removed.")
+        }
+        crate::uninstall::Way::KeepSaves => (
+            "Uninstalling",
+            "Finishing the step under way, then the Remaster and everything it keeps on this Mac for you are removed, all but your saves and settings.",
+        ),
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub use mac::{add_to_menu, run};
@@ -536,12 +561,13 @@ mod mac {
         .map_err(|e| e.to_string())
     }
 
-    /// The game prepared under `data`, the disc asked for while its records are not current, or when the game prepared
-    /// does not read (`unread`: why). False: the player quit. Uninstall chosen while it prepares
+    /// The game prepared under `data`, the disc asked for while it needs it (`needs_disc`: its records not current,
+    /// Sound: Original's set not there, or the game prepared does not read, `unread`: why), the game then prepared again
+    /// whole from it (records.rs). False: the player quit. Uninstall chosen while it prepares
     /// (`uninstall_after_preparing`): the app folder `app_dir` and the rest removed once the step under way has ended,
     /// and the app quits.
     fn prepare(panel: &mut Panel, data: &Path, app_dir: &Path, unread: Option<String>) -> bool {
-        let needs_disc = unread.is_some() || !convert::is_current(data);
+        let needs_disc = needs_disc(data, unread.is_some());
         // The words over the choice: a first read, a read again (records of an earlier version there), or a read again
         // of a game prepared that does not read.
         let (mut line, mut words) = choose_words(data.join("converted.txt").exists(), unread.as_deref());
@@ -569,7 +595,8 @@ mod mac {
             let answer = panel.wait(|p| {
                 if UNINSTALL.load(std::sync::atomic::Ordering::Relaxed) {
                     work.stop();
-                    p.show(UNINSTALLING.0, UNINSTALLING.1, Bar::Waiting, &[]);
+                    let (line, words) = uninstalling_words(uninstall_way());
+                    p.show(line, words, Bar::Waiting, &[]);
                 } else if let Some(now) = work.now() {
                     let (line, words, share) = now_words(now);
                     p.show_working(line, &words, share.map_or(Bar::Waiting, Bar::Share), &[QUIT]);
@@ -620,9 +647,12 @@ mod mac {
     }
 
     /// Uninstall answered yes while preparing ran: preparing stopped and ended at the end of the step under way (the
-    /// window says so meanwhile), then the app removed and quit (uninstall.rs): nothing writes the app folder after.
+    /// window says so meanwhile), then what its way removes removed and the app quit (uninstall.rs): nothing writes the
+    /// app folder after.
     fn uninstall_once_stopped(panel: &mut Panel, work: Work, app_dir: &Path) -> ! {
-        panel.show(UNINSTALLING.0, UNINSTALLING.1, Bar::Waiting, &[]);
+        let way = uninstall_way();
+        let (line, words) = uninstalling_words(way);
+        panel.show(line, words, Bar::Waiting, &[]);
         let ended = work.stop_and_end(|w| {
             panel.wait(|_| w.running());
             if panel.past_deadline() {
@@ -630,7 +660,7 @@ mod mac {
             }
         });
         eprintln!("[first open] preparing stopped for Uninstall: {ended:?}");
-        crate::uninstall::remove_and_quit(app_dir)
+        crate::uninstall::remove_and_quit(app_dir, way)
     }
 
     /// The player's saves brought in while the question is still to be asked (the Remaster has none and the player has
@@ -769,6 +799,9 @@ mod tests {
         std::fs::write(data.join("converted.txt"), format!("disc=616494480:1c2b2258\nconverter={}\n", converter_version())).unwrap();
         std::fs::write(data.join("grounding").join("baked"), crate::grounding::VERSION).unwrap();
         std::fs::write(data.join(crate::grounding::OBJECTS).join("baked"), crate::grounding::OBJECTS_VERSION).unwrap();
+        let set = data.join(game::sound::original_set::FOLDER);
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::write(set.join(game::sound::original_set::VERSION_FILE), game::sound::original_set::VERSION).unwrap();
         assert!(crate::records::prepared(&data), "the stamps alone say prepared");
         let why = game::GameData::read(&data).err().expect("its tables do not read").to_string();
         let (line, words) = choose_words(true, Some(&why));
@@ -780,6 +813,39 @@ mod tests {
         assert!(matches!(ended, Ended::Refused(convert::Refusal::NotAnImage(_))), "the disc chosen is read: {ended:?}");
         assert_eq!(choose_words(true, None).0, "Choose your Silent Hill game again");
         assert_eq!(choose_words(false, None).0, "Choose your Silent Hill game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The disc is asked for only when the game needs something new from it: records of another version (1.4's for a
+    /// later converter), or no Sound: Original set in them (1.4's install opened by 1.5), or a game that does not read.
+    /// A game that wants only its light and shade made again (its version changed) is not asked for it; one fully
+    /// prepared goes straight on. The words over the choice say the game is built again and the saves and settings stay.
+    #[test]
+    fn the_disc_is_asked_for_only_when_needed() {
+        let dir = temp("needs-disc");
+        let data = dir.join("data");
+        let set = data.join(game::sound::original_set::FOLDER);
+        std::fs::create_dir_all(data.join("grounding")).unwrap();
+        std::fs::create_dir_all(data.join(crate::grounding::OBJECTS)).unwrap();
+        std::fs::create_dir_all(&set).unwrap();
+        let stamp = |converter: &str| std::fs::write(data.join("converted.txt"), format!("disc=616494480:1c2b2258\nconverter={converter}\n")).unwrap();
+        stamp(converter_version());
+        std::fs::write(data.join("grounding").join("baked"), crate::grounding::VERSION).unwrap();
+        std::fs::write(data.join(crate::grounding::OBJECTS).join("baked"), crate::grounding::OBJECTS_VERSION).unwrap();
+        std::fs::write(set.join(game::sound::original_set::VERSION_FILE), game::sound::original_set::VERSION).unwrap();
+        assert!(crate::records::prepared(&data) && !needs_disc(&data, false), "prepared: straight on");
+        assert!(needs_disc(&data, true), "a game that does not read");
+        std::fs::write(data.join("grounding").join("baked"), "an earlier bake").unwrap();
+        assert!(!crate::records::prepared(&data) && !needs_disc(&data, false), "the light and shade alone: no disc");
+        std::fs::write(set.join(game::sound::original_set::VERSION_FILE), "original sound set 3").unwrap();
+        assert!(needs_disc(&data, false), "an earlier Sound: Original set");
+        std::fs::remove_dir_all(&set).unwrap();
+        assert!(needs_disc(&data, false), "no Sound: Original set (1.4's install)");
+        stamp("1");
+        assert!(needs_disc(&data, false), "records of another converter");
+        let (line, words) = choose_words(true, None);
+        assert_eq!(line, "Choose your Silent Hill game again");
+        assert!(words.contains("to build it again") && words.contains("Your saves and settings stay as they are"), "{words}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -992,51 +1058,68 @@ mod tests {
         };
         assert!(told.windows(2).all(|w| rank(&w[0]) < rank(&w[1])), "in order, each growing");
         assert_eq!(told.first(), Some(&Now::Checking));
-        assert!(told.contains(&Now::Reading(20, 20)));
+        assert!(told.contains(&Now::Reading(21, 21)), "the records' 20 steps, then Sound: Original's set");
         assert!(matches!(told.last(), Some(Now::Objects(d, of) | Now::Carried(d, of)) if d == of));
         eprintln!("told: {} changes, the last of each part: {:?}", told.len(), told.iter().filter(|n| matches!(n, Now::Reading(d, o) | Now::Carried(d, o) | Now::Rooms(d, o) | Now::Objects(d, o) if d == o)).collect::<Vec<_>>());
     }
 
-    /// Uninstall answered yes while preparing writes its records into the app folder (O49, F81): the removal waits for
-    /// the step under way to end (preparing stopped), then nothing of the app folder is left; with nothing preparing it
-    /// is at once. (On the code before the fix the folder was removed while preparing still wrote, and made again.)
+    /// Uninstall answered yes while preparing writes its records into the app folder (O49, F81), either way: the
+    /// removal waits for the step under way to end (preparing stopped), then nothing of the app folder is left but, with
+    /// Keep Saves, the saves and settings.txt as they were; with nothing preparing it is at once. (On the code before the
+    /// fix the folder was removed while preparing still wrote, and made again.)
     #[test]
     fn uninstall_while_preparing_leaves_nothing() {
+        use crate::uninstall::Way;
         use std::sync::atomic::Ordering;
-        let dir = temp("uninstall-preparing");
-        let app = dir.join("app");
-        let into = app.join("data.part-1");
-        let (made, writes) = (into.clone(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-        let counted = writes.clone();
-        let work = Work::spawn(move |tell| {
-            for i in 0.. {
-                if let Err(e) = tell(Now::Reading(i, usize::MAX)) {
-                    // (A stopped conversion removes its own part folder: convert's build_in_place.)
-                    let _ = std::fs::remove_dir_all(&made);
-                    return Ended::Failed(e);
+        for way in [Way::Everything, Way::KeepSaves] {
+            let dir = temp(&format!("uninstall-preparing-{way:?}"));
+            let app = dir.join("app");
+            std::fs::create_dir_all(app.join("saves")).unwrap();
+            std::fs::write(app.join("saves/save-1.save"), b"save").unwrap();
+            std::fs::write(app.join("settings.txt"), b"extras").unwrap();
+            let into = app.join("data.part-1");
+            let (made, writes) = (into.clone(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+            let counted = writes.clone();
+            let work = Work::spawn(move |tell| {
+                for i in 0.. {
+                    if let Err(e) = tell(Now::Reading(i, usize::MAX)) {
+                        // (A stopped conversion removes its own part folder: convert's build_in_place.)
+                        let _ = std::fs::remove_dir_all(&made);
+                        return Ended::Failed(e);
+                    }
+                    let folder = made.join(format!("step{}", i % 7));
+                    if std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(format!("r{i}")), [0u8; 512])).is_ok() {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                let folder = made.join(format!("step{}", i % 7));
-                if std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(format!("r{i}")), [0u8; 512])).is_ok() {
-                    counted.fetch_add(1, Ordering::Relaxed);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                Ended::Ready
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while writes.load(Ordering::Relaxed) < 20 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Ended::Ready
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while writes.load(Ordering::Relaxed) < 20 && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(uninstall_after_preparing(way), "preparing runs: the removal waits for it");
+            assert_eq!(uninstall_way(), way, "the way kept for after");
+            assert!(into.exists(), "nothing removed yet");
+            let ended = work.stop_and_end(|_| std::thread::sleep(std::time::Duration::from_millis(10)));
+            assert_eq!(ended, Ended::Failed(STOPPED.into()));
+            UNINSTALL.store(false, Ordering::Relaxed);
+            let not_removed = crate::uninstall::remove_all(&app, uninstall_way(), None, None, None);
+            assert!(not_removed.is_empty(), "{not_removed:?}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut left: Vec<String> = std::fs::read_dir(&app).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+            left.sort();
+            let saves = (std::fs::read(app.join("saves/save-1.save")).ok(), std::fs::read(app.join("settings.txt")).ok());
+            assert!(!uninstall_after_preparing(way), "nothing prepares: removed at once");
+            let _ = std::fs::remove_dir_all(&dir);
+            match way {
+                Way::Everything => assert!(left.is_empty() && saves == (None, None), "{way:?}: {left:?}"),
+                Way::KeepSaves => {
+                    assert_eq!(left, ["saves", "settings.txt"], "{way:?}: nothing made again");
+                    assert_eq!(saves, (Some(b"save".to_vec()), Some(b"extras".to_vec())));
+                }
+            }
         }
-        assert!(uninstall_after_preparing(), "preparing runs: the removal waits for it");
-        assert!(into.exists(), "nothing removed yet");
-        let ended = work.stop_and_end(|_| std::thread::sleep(std::time::Duration::from_millis(10)));
-        assert_eq!(ended, Ended::Failed(STOPPED.into()));
-        UNINSTALL.store(false, Ordering::Relaxed);
-        crate::uninstall::remove(&app, None).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let left = app.exists();
-        assert!(!uninstall_after_preparing(), "nothing prepares: removed at once");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(!left, "the app folder made again");
     }
 }
