@@ -30,9 +30,9 @@ the [Releases page](https://github.com/majbal87/silent-hill-rust-remaster/releas
 
 ## Watch it
 
-[![Silent Hill Rust Remaster on video](https://img.youtube.com/vi/WkL1p0RmMbk/maxresdefault.jpg)](https://www.youtube.com/watch?v=WkL1p0RmMbk)
+[![Silent Hill Rust Remaster 1.5 on video](https://img.youtube.com/vi/xMH4Nec44WY/maxresdefault.jpg)](https://www.youtube.com/watch?v=xMH4Nec44WY)
 
-If you'd like to see it before downloading, you can [watch the Remaster on YouTube](https://www.youtube.com/watch?v=WkL1p0RmMbk).
+If you'd like to see it before downloading, you can [watch the Remaster on YouTube](https://www.youtube.com/watch?v=xMH4Nec44WY).
 
 ## What you get
 
