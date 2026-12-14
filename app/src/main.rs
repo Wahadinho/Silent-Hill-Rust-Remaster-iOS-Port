@@ -97,7 +97,7 @@ mod uninstall;
 mod watch;
 mod x_note;
 mod x_note_art;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod window;
 
 use std::path::PathBuf;
@@ -109,7 +109,40 @@ const HEADLESS_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// The window's inside in points when the settings name none (ours: the game's 4:3, at a size that fits a laptop).
 const DEFAULT_WINDOW: [f64; 2] = [896.0, 672.0];
 
+
+#[cfg(target_os = "ios")]
+fn init_ios_logging() {
+    unsafe { std::env::set_var("RAYON_NUM_THREADS", "2"); }
+    use std::os::unix::io::AsRawFd;
+    if let Ok(home) = std::env::var("HOME") {
+        let docs = std::path::PathBuf::from(&home).join("Documents");
+        let _ = std::fs::create_dir_all(&docs);
+        let log_path = docs.join("silent_hill_boot.log");
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_path)
+        {
+            let fd = file.as_raw_fd();
+            unsafe {
+                libc::dup2(fd, 1);
+                libc::dup2(fd, 2);
+                libc::fcntl(1, libc::F_SETFL, libc::O_SYNC);
+                libc::fcntl(2, libc::F_SETFL, libc::O_SYNC);
+            }
+            std::mem::forget(file);
+        }
+    }
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("[PANIC] {info}");
+    }));
+    eprintln!("[boot] iOS silent_hill_boot.log pokrenut!");
+}
+
 fn main() {
+    #[cfg(target_os = "ios")]
+    init_ios_logging();
     if let Err(e) = run(std::env::args().skip(1).collect()) {
         eprintln!("[app] {e}");
         std::process::exit(1);
@@ -269,12 +302,42 @@ fn fullscreen(settings: &engine::settings::Settings) -> bool {
 }
 
 /// The app's own folder.
+#[cfg(not(target_os = "ios"))]
 fn app_folder() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("no home folder (HOME)")?;
     Ok(PathBuf::from(home).join("Library").join("Application Support").join(APP_NAME))
 }
 
+#[cfg(target_os = "ios")]
+fn app_folder() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("no home folder (HOME)")?;
+    Ok(PathBuf::from(home).join("Documents"))
+}
+
+#[cfg(target_os = "ios")]
+fn find_ios_cue(dir: &std::path::Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        {
+            return Some(path);
+        }
+        if path.is_dir() && path.file_name().and_then(|n| n.to_str()) != Some("data") {
+            if let Some(found) = find_ios_cue(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 fn run(list: Vec<String>) -> Result<(), String> {
+    eprintln!("[boot] run() start, args: {:?}", list);
     let mut a = parse(list)?;
     // The programs file inside the app (gpu::programs): each drawing program's first compile stage, carried.
     if let Ok(exe) = std::env::current_exe()
@@ -474,18 +537,95 @@ fn first_open(data: PathBuf, app_dir: Option<PathBuf>, deadline: Option<Duration
     first_open::run(window::Options { data, app_dir, deadline }, None)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "ios")]
+fn cleanup_ios_temp(dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("data.converting-") || name.starts_with("data.grounding-") {
+                        eprintln!("[boot] Brisem stari privremeni folder: {}", path.display());
+                        let _ = std::fs::remove_dir_all(&path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn cleanup_ios_disc(dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("bin") || ext.eq_ignore_ascii_case("cue") {
+                        eprintln!("[boot] Brisem potroseni disc fajl: {}", path.display());
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn first_open(data: PathBuf, app_dir: Option<PathBuf>, deadline: Option<Duration>) -> Result<(), String> {
+    let dir = app_dir.map_or_else(app_folder, Ok)?;
+    let _ = std::fs::create_dir_all(&dir);
+    cleanup_ios_temp(&dir);
+    if convert::is_current(&data) {
+        eprintln!("[boot] Podaci su vec spremni, pokrecem prozor...");
+        return window::run(window::Options { data, app_dir: dir, deadline }, true);
+    }
+    let cue = find_ios_cue(&dir).ok_or_else(|| {
+        let _ = std::fs::write(
+            dir.join("UBACI_BIN_I_CUE_OVDE.txt"),
+            "Prebaci Silent Hill (SLUS-00707 v1.1) .bin i .cue fajlove u ovaj folder preko iOS Files aplikacije i ponovo pokreni igru.\n",
+        );
+        format!("Nema .cue/.bin fajla u {}", dir.display())
+    })?;
+    eprintln!("[boot] Pronadjen CUE: {}", cue.display());
+    let data_prep = data.clone();
+    let dir_clean = dir.clone();
+    platform::ios::run_window_after(
+        move || {
+            let ended = records::prepare(Some(&cue), &data_prep, &|now| {
+                eprintln!("[convert] {:?}", now);
+                Ok(())
+            });
+            match ended {
+                records::Ended::Ready | records::Ended::Unbaked(_) => {}
+                records::Ended::Refused(r) => return Err(r.to_string()),
+                records::Ended::Failed(e) => return Err(e),
+            }
+            eprintln!("[boot] Konverzija zavrsena! Brisem .bin/.cue...");
+            cleanup_ios_disc(&dir_clean);
+            Ok(())
+        },
+        move || {
+            eprintln!("[boot] Otvaram igru...");
+            crate::first_open::game_opens();
+            window::opening(window::Options { data, app_dir: dir, deadline }).map(Some)
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "ios")))]
 fn first_open(data: PathBuf, _app_dir: Option<PathBuf>, _deadline: Option<Duration>) -> Result<(), String> {
     records::ready(None, &data, true)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn window(data: PathBuf, app_dir: Option<PathBuf>, deadline: Option<Duration>, player: bool) -> Result<(), String> {
     let app_dir = app_dir.map_or_else(app_folder, Ok)?;
     window::run(window::Options { data, app_dir, deadline }, player)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "ios")))]
 fn window(_data: PathBuf, _app_dir: Option<PathBuf>, _deadline: Option<Duration>, _player: bool) -> Result<(), String> {
     Err("the window runs on the Mac only for now; --headless runs anywhere".into())
 }

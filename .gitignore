@@ -1,3 +1,14 @@
 target/
 .DS_Store
 out/
+
+# iOS Port build artifacts & user game data
+*.ipa
+*.bin
+*.cue
+*.iso
+data/
+data.converting-*/
+data.grounding-*/
+silent_hill_boot.log
+.DS_Store

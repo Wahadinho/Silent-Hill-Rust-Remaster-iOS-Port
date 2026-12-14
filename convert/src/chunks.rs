@@ -284,22 +284,23 @@ fn collision(b: &Bytes) -> Result<Collision, String> {
 }
 
 /// Every chunk of the file table, in its order: (its file, its name, the chunk).
-pub(crate) fn chunks(disc: &Disc) -> Result<Vec<(ChunkFile, Chunk)>, String> {
-    let mut out = Vec::new();
-    for (n, e) in disc.state.table.iter().enumerate() {
+pub(crate) fn chunks(disc: &Disc) -> impl Iterator<Item = Result<(ChunkFile, Chunk), String>> + '_ {
+    disc.state.table.iter().enumerate().filter_map(|(n, e)| {
         let path = e.path();
         if !path.ends_with(".IPD") {
-            continue;
+            return None;
         }
-        let bytes = disc.file(&path)?;
-        out.push((ChunkFile { name: e.name.clone(), file: n as u32 }, chunk(&e.name, &bytes)?));
-    }
-    Ok(out)
+        Some((|| {
+            let bytes = disc.file(&path)?;
+            Ok((ChunkFile { name: e.name.clone(), file: n as u32 }, chunk(&e.name, &bytes)?))
+        })())
+    })
 }
 
 pub(crate) fn convert(disc: &Disc, data: &Path) -> Result<(), String> {
     let mut list = Chunks::default();
-    for (file, mut chunk) in chunks(disc)? {
+    for item in chunks(disc) {
+        let (file, mut chunk) = item?;
         disc.source(format!("{}/{}", Chunk::KIND, file.name), &disc.state.table[file.file as usize].path());
         write_record(data, &file.name, &mut chunk).map_err(|e| format!("chunk {}'s record: {e}", file.name))?;
         list.chunks.push(file);
@@ -373,7 +374,8 @@ mod tests {
     #[test]
     fn highest_ground() {
         let mut highest = (i32::MAX, String::new());
-        for (file, c) in chunks(test_disc()).unwrap() {
+        for item in chunks(test_disc()) {
+            let (file, c) = item.unwrap();
             let k = &c.collision;
             let size = k.cell_size as i32;
             let mut top = k.posts.iter().map(|p| p.y as i32).min().unwrap_or(i32::MAX);

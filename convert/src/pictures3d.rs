@@ -377,7 +377,8 @@ fn model_materials(d: &Disc) -> Result<BTreeSet<String>, String> {
         let lib = crate::models::library(&d.file(&path)?).map_err(|e| format!("{path}: {e}"))?;
         names.extend(lib.materials.into_iter().map(|m| m.name));
     }
-    for (_, chunk) in crate::chunks::chunks(d)? {
+    for item in crate::chunks::chunks(d) {
+        let (_, chunk) = item?;
         names.extend(chunk.library.materials.into_iter().map(|m| m.name));
     }
     Ok(names)
@@ -450,6 +451,7 @@ pub(crate) fn convert_all(d: &Disc, data: &Path) -> Result<(Pictures3d, Missing)
     let files = crate::files::files(d);
     let item_corners = item_material_corners(d)?;
     let mut characters = BTreeSet::new();
+    eprintln!("[p3d] 1: characters...");
     for path in character_files(d)? {
         let material = file_name(&path).to_string();
         let name = CHARACTERS.iter().find(|(_, p)| *p == path).map_or_else(|| material.to_lowercase(), |(n, _)| n.to_string());
@@ -458,6 +460,7 @@ pub(crate) fn convert_all(d: &Disc, data: &Path) -> Result<(Pictures3d, Missing)
         write_palettes(d, data, &path, &mut index, &name, &material, &palettes)?;
         characters.insert(material);
     }
+    eprintln!("[p3d] 2: model_materials...");
     for material in model_materials(d)? {
         if characters.contains(&material) {
             continue;
@@ -481,6 +484,7 @@ pub(crate) fn convert_all(d: &Disc, data: &Path) -> Result<(Pictures3d, Missing)
             _ => write_rows(d, data, &path, &mut index, &material, &material, &rows)?,
         }
     }
+    eprintln!("[p3d] 3: items & effects...");
     for path in crate::items::picture_files() {
         let name = crate::items::picture_name(path);
         if index.named(name).is_some() {
@@ -578,6 +582,7 @@ pub(crate) fn convert_all(d: &Disc, data: &Path) -> Result<(Pictures3d, Missing)
     let shine = pictures::from_tim(&d.file(SHINE_FILE)?).map_err(|e| format!("{SHINE_FILE}: {e}"))?;
     let glow = shine.first().ok_or_else(|| format!("{SHINE_FILE}: no colour row"))?;
     write_rows(d, data, SHINE_FILE, &mut index, SHINE, "", std::slice::from_ref(glow))?;
+    eprintln!("[p3d] 4: wave & beam...");
     let wave = pictures::from_tim(&d.file(WAVE_FILE)?).map_err(|e| format!("{WAVE_FILE}: {e}"))?;
     let [source, reflection] = wave.as_slice() else { return Err(format!("{WAVE_FILE}: {} colour rows, not two", wave.len())) };
     write_rows(d, data, WAVE_FILE, &mut index, WAVE_REFLECTION, "", std::slice::from_ref(reflection))?;
@@ -605,6 +610,7 @@ pub(crate) fn convert_all(d: &Disc, data: &Path) -> Result<(Pictures3d, Missing)
             }
         }
     }
+    eprintln!("[p3d] 5: writing index...");
     write_record(data, INDEX, &mut index).map_err(|e| format!("pictures3d/{INDEX}: {e}"))?;
     Ok((index, missing))
 }

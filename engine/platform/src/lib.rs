@@ -37,6 +37,8 @@ mod timer;
 
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "ios")]
+pub mod ios;
 #[cfg(target_os = "macos")]
 pub mod menu;
 #[cfg(target_os = "macos")]

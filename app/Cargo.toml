@@ -12,6 +12,7 @@ name = "silent-hill-remaster"
 path = "src/main.rs"
 
 [dependencies]
+libc.workspace = true
 engine.workspace = true
 game.workspace = true
 convert = { path = "../convert" }
@@ -25,12 +26,13 @@ ab_glyph = "0.2.32"
 # The headless run's pictures.
 png = "0.17.16"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # wgpu's own Metal binding (the same version wgpu-hal uses): the window's drawables wrapped as wgpu pictures and
 # presented on the renderer's queue.
 metal = "=0.31.0"
 # The readout's numbers (readout.rs): macmon as a library, its own reading of the Mac's counters (the card's share and
 # speed, the processor's, the memory, the watts), without its terminal app. MIT (vladkens): its notice ships with the app.
+[target.'cfg(target_os = "macos")'.dependencies]
 macmon = { version = "=0.12.2", default-features = false }
 # The readout's thread set below the game's (the system's utility class).
 libc.workspace = true

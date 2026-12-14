@@ -1044,8 +1044,10 @@ pub(crate) fn convert(d: &Disc, data: &Path, index: &Pictures3d) -> Result<Writt
     // Every chunk: a room, its global models from its map kind's global library, checked and written; and every
     // model of the chunk's own library, each its own mesh as a model library's are: the map's code finds an object's
     // model there (the alley's wheelchair wheel), and the scene draws it by `meshes/<chunk>.<model>`.
+    eprintln!("[meshes] libraries done ({}), loading chunks...", w.libraries);
     let kinds = crate::maps::maps(d)?.kinds;
-    for (file, chunk) in crate::chunks::chunks(d)? {
+    for item in crate::chunks::chunks(d) {
+        let (file, chunk) = item?;
         let kind = kinds
             .iter()
             .filter(|k| !k.tag.is_empty() && file.name.len() == k.tag.len() + 4)

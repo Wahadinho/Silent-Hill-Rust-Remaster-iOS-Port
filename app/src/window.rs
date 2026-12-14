@@ -1,7 +1,7 @@
 // Silent Hill Rust Remaster. Copyright (C) 2026 Majbal87.
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The window: the engine's loop on the screen's own clock (platform::mac::run_window), the renderer drawing into the
+//! The window: the engine's loop on the screen's own clock (plat::run_window), the renderer drawing into the
 //! window's layer (into the drawables the display link hands out), the sound device fed each step's commands, the controllers and the keyboard
 //! read through the Game Controller framework (platform::controllers::mac), the game's motors after each step handed
 //! back to them as rumble (tuned by the settings' `rumble.*` keys) with the owner's controller feel (its `feel.*`
@@ -24,7 +24,11 @@ use metal::foreign_types::ForeignTypeRef as _;
 use platform::controllers::mac::{GameControllers, available};
 use platform::controllers::RumbleTuning;
 use platform::controllers::feel::Hand;
-use platform::mac::{LayerDraw, Parts, WindowOptions, run_window};
+#[cfg(target_os = "macos")]
+use platform::mac as plat;
+#[cfg(target_os = "ios")]
+use platform::ios as plat;
+use plat::{LayerDraw, Parts, WindowOptions, run_window};
 use platform::{Controllers, Draw, Game, GameFrame, NoControllers, Picture, Stepped};
 
 use crate::feel::{Feel, Steps};
@@ -46,10 +50,13 @@ pub struct Options {
 /// tables do not read never ends the app without a word: the first open's window says it and prepares the game again
 /// from the disc (first_open.rs); any other start ends with the reason.
 pub fn run(o: Options, player: bool) -> Result<(), String> {
+    eprintln!("[window] run() start...");
     let app_dir = o.app_dir.clone();
+    #[cfg(target_os = "macos")]
     platform::menu::name_app(crate::APP_NAME);
     let (options, make) = match opening(o.clone()) {
         Ok(opened) => opened,
+        #[cfg(target_os = "macos")]
         Err(e) if player => {
             eprintln!("[app] {e}: the first open's window prepares the game again");
             return crate::first_open::run(o, Some(e));
@@ -59,18 +66,22 @@ pub fn run(o: Options, player: bool) -> Result<(), String> {
     crate::first_open::game_opens();
     // The app menu's Bring Saves… (first_open.rs) and Uninstall (uninstall.rs), added as the window opens (the app's menu
     // made by then).
-    let make = platform::mac::make(move |window, layer, asks| {
+    #[cfg(target_os = "macos")]
+    let make = plat::make(move |window, layer, asks| {
         crate::first_open::add_to_menu(app_dir.clone());
         crate::uninstall::add_to_menu(app_dir);
         make(window, layer, asks)
     });
+    #[cfg(not(target_os = "macos"))]
+    let _ = app_dir;
+    eprintln!("[window] opening() prosao! Pozivam run_window...");
     run_window(options, make).map_err(|e| e.to_string())
 }
 
 /// The window's options and the make of its parts, from the app folder's settings and the records (the game's tables
 /// read here, before the window opens, so a bad folder never opens one). The first open (first_open.rs) takes them
 /// once the game is prepared.
-pub fn opening(o: Options) -> Result<(WindowOptions, platform::mac::Make), String> {
+pub fn opening(o: Options) -> Result<(WindowOptions, plat::Make), String> {
     let settings_path = o.app_dir.join("settings.txt");
     let settings = crate::inside::settings(&settings_path);
     let flames = gpu::Flames::from_settings(&settings);
@@ -114,7 +125,7 @@ pub fn opening(o: Options) -> Result<(WindowOptions, platform::mac::Make), Strin
         side_bars: play.as_ref().is_some_and(side_bars),
         deadline: o.deadline,
     };
-    let make = platform::mac::make(move |window, layer, asks| {
+    let make = plat::make(move |window, layer, asks| {
         let mut play = play.take().expect("the window opens once");
         // The X note: Continue after a load, hold X to skip (the window only).
         play.x_note.on = true;
@@ -139,7 +150,7 @@ pub fn opening(o: Options) -> Result<(WindowOptions, platform::mac::Make), Strin
             let p = two.picture;
             (two.hdr.in_use(two.black_level.on), looks_file.in_game(p.lighting, p.light_way, p.grounding.then_some(p.ground_way)))
         };
-        let view = platform::mac::view_of(window);
+        let view = plat::view_of(window);
         // What the window tells the drawing: the side bars it holds, its screen's pixels to a point (the readout).
         let asks_for_draw = asks.clone();
         // The window's other sizes in pixels: the full screen's (the screen's own) and the window's (the settings', which
@@ -328,6 +339,7 @@ struct WindowDraw {
     /// The pictures so far, and those of them that were the one on screen again.
     pictures: (u64, u64),
     /// The performance readout (readout.rs): nothing of it runs while its row is Off.
+    #[cfg(target_os = "macos")]
     readout: crate::readout::Readout,
     /// What the window tells (none before it is set up): the side bars it holds, its screen's pixels to a point.
     asks: Option<Rc<platform::WindowAsks>>,
@@ -569,11 +581,11 @@ impl WindowHdr {
     /// it is as the window opened), and the renderer draws with HDR PEAK's share of the room the screen has now.
     /// Whether the screen can show light above white at all.
     fn before_picture(&mut self, renderer: &mut Renderer, hdr: engine::hdr::Hdr, black_level: bool) -> bool {
-        let (now, most) = platform::mac::headroom(self.view);
+        let (now, most) = plat::headroom(self.view);
         let on = hdr.in_use(black_level) && most > 1.0;
         let wanted = on.then(|| (hdr.profile, hdr.headroom(now, most), engine::hdr::strengths_power(now, most, hdr.peak)));
         if wanted.is_some() != self.shown.is_some() {
-            platform::mac::set_extended_range(self.layer, on);
+            plat::set_extended_range(self.layer, on);
             eprintln!("[hdr] {}", if on { format!("on ({}, the screen's room above white up to {most:.2})", hdr.profile.word()) } else { "off".into() });
             // The strengths sized for less room than the looks were made for (engine::hdr): said once, with the power.
             if let Some((_, _, power)) = wanted.filter(|w| w.2 != 1.0) {
@@ -623,6 +635,7 @@ impl WindowDraw {
                 p
             },
             pictures: (0, 0),
+            #[cfg(target_os = "macos")]
             readout: crate::readout::Readout::new(device),
             asks: None,
             bars: [None; 2],
@@ -693,12 +706,17 @@ impl Opening {
         let (send, made) = std::sync::mpsc::channel();
         let card = gpu.clone();
         let make = move || {
+            eprintln!("[gpu] Pokrecem Renderer::with na iOS-u...");
             let mut renderer = Renderer::with(card.clone(), resources, sight, hdr);
+            #[cfg(not(target_os = "ios"))]
             renderer.make_ahead(WINDOW_FORMAT, hdr, looks);
+            #[cfg(target_os = "ios")]
+            let _ = looks;
+            eprintln!("[gpu] Renderer spreman, pravim Again...");
             let again = Again::new(&card, WINDOW_FORMAT);
             let _ = send.send((renderer, again));
         };
-        std::thread::Builder::new().name("the drawing".into()).spawn(make).map_err(|e| format!("no thread for the drawing ({e})"))?;
+        std::thread::Builder::new().name("the drawing".into()).stack_size(8 * 1024 * 1024).spawn(make).map_err(|e| format!("no thread for the drawing ({e})"))?;
         Ok((Opening { gpu, layer, drawable: None, made, two, data: data.to_path_buf(), setup: None, opened: std::time::Instant::now() }, reader, seen))
     }
 
@@ -714,7 +732,7 @@ impl Opening {
                 (Renderer::with(self.gpu.clone(), resources, sight, false), Again::new(&self.gpu, WINDOW_FORMAT))
             }
         };
-        eprintln!("[app] the drawing made {:.2} s after the card opened", self.opened.elapsed().as_secs_f64());
+        eprintln!("[app] the drawing made {:.2} s after the card opened -> prelazim u Window::Open!", self.opened.elapsed().as_secs_f64());
         let mut d = WindowDraw::opened(renderer, again, self.layer.clone(), self.drawable.take(), self.two.clone(), &self.data);
         if let Some(setup) = self.setup.take() {
             setup(&mut d);
@@ -771,6 +789,11 @@ impl Draw for Window {
     }
 
     fn draw(&mut self, picture: Picture<'_>) {
+        if let Window::Opening(o) = self {
+            if let Some(d) = o.open() {
+                *self = Window::Open(Box::new(d));
+            }
+        }
         match self {
             Window::Opening(o) => o.draw_black(),
             Window::Open(d) => d.draw(picture),
@@ -779,7 +802,7 @@ impl Draw for Window {
 }
 
 impl LayerDraw for Window {
-    fn drawable(&mut self, drawable: platform::mac::Drawable) {
+    fn drawable(&mut self, drawable: plat::Drawable) {
         match self {
             Window::Opening(o) => {
                 // SAFETY: the link's CAMetalDrawable, retained here until it is presented or let go.
@@ -931,8 +954,11 @@ impl Draw for WindowDraw {
                 }
             };
             let unit = self.asks.as_ref().map_or(0.0, |a| a.scale()) as f32;
-            self.renderer.set_readout(self.readout.shown(two.readout, two.readout_side, [width, height], unit, beside, picture.show_at));
-            two.readout_no_room = self.readout.no_room();
+            #[cfg(target_os = "macos")]
+            {
+                self.renderer.set_readout(self.readout.shown(two.readout, two.readout_side, [width, height], unit, beside, picture.show_at));
+                two.readout_no_room = self.readout.no_room();
+            }
             // SH Studio's saves of the fires and of HDR's profiles, from this picture on.
             if let Some(flames) = two.flames.take() {
                 self.renderer.set_flames(flames);
@@ -972,7 +998,7 @@ impl Draw for WindowDraw {
                 && (!self.every_asked || (changed && !keep))
             {
                 let room = self.hdr.as_ref().map(|h| {
-                    let (now, most) = platform::mac::headroom(h.view);
+                    let (now, most) = plat::headroom(h.view);
                     (&h.looks, now, most)
                 });
                 // (The Graphics page's row that changed; none for a switch on the Brightness screen, the picture as it was.)
@@ -1000,7 +1026,7 @@ impl Draw for WindowDraw {
                 && let Some(mixes) = self.mixes.as_mut()
             {
                 let room = self.hdr.as_ref().map(|h| {
-                    let (now, most) = platform::mac::headroom(h.view);
+                    let (now, most) = plat::headroom(h.view);
                     (&h.looks, now, most)
                 });
                 let renderer = &self.renderer;
@@ -1324,7 +1350,7 @@ impl Drop for WindowDraw {
 }
 
 impl LayerDraw for WindowDraw {
-    fn drawable(&mut self, drawable: platform::mac::Drawable) {
+    fn drawable(&mut self, drawable: plat::Drawable) {
         // SAFETY: the link's CAMetalDrawable, retained here until it is presented or let go.
         let raw = std::ptr::from_ref(&*drawable).cast_mut().cast::<metal::MTLDrawable>();
         self.drawable = Some(unsafe { metal::MetalDrawableRef::from_ptr(raw.cast()) }.to_owned());

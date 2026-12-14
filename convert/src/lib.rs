@@ -142,8 +142,11 @@ const STEPS: [Step; 20] = [
     maps::convert,
     tables3d::convert,
     |d, data| {
+        eprintln!("[convert] 15a: pictures3d...");
         let index = pictures3d::convert(d, data)?;
+        eprintln!("[convert] 15b: meshes...");
         let meshes = meshes::convert(d, data, &index)?;
+        eprintln!("[convert] 15c: items::pictures_listed...");
         if !meshes.left_out.is_empty() {
             eprintln!(
                 "[convert] {} room instances left out, their model in no library the game looks in (it draws nothing there): {}",

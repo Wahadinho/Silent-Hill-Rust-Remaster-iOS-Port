@@ -41,8 +41,10 @@ pub mod dualsense;
 pub mod feel;
 pub mod keyboard;
 pub mod rumble;
+#[cfg(target_os = "ios")]
+pub mod touch;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod mac;
 
 use engine::controller::{Buttons, PadFrame, Stick, TriggerFeel};

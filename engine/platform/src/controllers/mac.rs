@@ -66,7 +66,9 @@ use objc2::{class, msg_send, sel};
 use objc2_foundation::NSString;
 use objc2_quartz_core::CACurrentMediaTime;
 
+#[cfg(target_os = "macos")]
 use super::cable::Cable;
+#[cfg(target_os = "macos")]
 use super::dualsense::{Reports, motor_bytes};
 use super::feel::{Hand, Moment, Pass, Sound, Wireless};
 use super::{KeyChange, Keyboard, Motors, Reader, Reading, RumbleTuning, Slots, Snapshot, Strengths, combine};
@@ -430,6 +432,7 @@ fn rumble_thread(from: Receiver<ToRumble>, ask: Sender<()>) {
     let mut out: Option<Out> = None;
     let mut want = Want::still(RumbleTuning::OWNER);
     let mut recovery = Recovery::default();
+    #[cfg(target_os = "macos")]
     let mut cable = CableSlot::default();
     let mut wait = RUMBLE_LOOK;
     loop {
@@ -445,7 +448,9 @@ fn rumble_thread(from: Receiver<ToRumble>, ask: Sender<()>) {
                     if let Some(old) = out.take() {
                         let_go(old);
                     }
-                    cable.close();
+                    #[cfg(target_os = "macos")]
+                    #[cfg(target_os = "macos")]
+                cable.close();
                     out = h;
                 }
                 ToRumble::Play(w) => want = w,
@@ -459,7 +464,11 @@ fn rumble_thread(from: Receiver<ToRumble>, ask: Sender<()>) {
             }
             continue;
         };
-        match autoreleasepool(|_| guarded(|| h.play(&want, now, &mut cable))) {
+        #[cfg(target_os = "macos")]
+        let res = autoreleasepool(|_| guarded(|| h.play(&want, now, &mut cable)));
+        #[cfg(not(target_os = "macos"))]
+        let res = autoreleasepool(|_| guarded(|| h.play(&want, now)));
+        match res {
             Ok(next) => {
                 wait = next;
                 if want.strengths != Strengths::STILL && recovery.worked() {
@@ -473,6 +482,7 @@ fn rumble_thread(from: Receiver<ToRumble>, ask: Sender<()>) {
                 if let Some(old) = out.take() {
                     let_go(old);
                 }
+                #[cfg(target_os = "macos")]
                 cable.close();
             }
         }
@@ -485,12 +495,14 @@ fn rumble_thread(from: Receiver<ToRumble>, ask: Sender<()>) {
 /// The DualSense's sound device on the cable, kept on the rumble thread while the feel plays there (looked for at
 /// most every 2 seconds; one gone is let go and looked for again).
 #[derive(Default)]
+#[cfg(target_os = "macos")]
 struct CableSlot {
     cable: Option<Cable>,
     look: Option<Instant>,
     said: bool,
 }
 
+#[cfg(target_os = "macos")]
 impl CableSlot {
     fn keep(&mut self, sound: &Arc<Sound>, now: Instant) {
         if self.cable.as_ref().is_some_and(Cable::broken) {
@@ -521,6 +533,7 @@ impl CableSlot {
 
 /// A DualSense's rumble: its output report (opened on the rumble thread, at the first pass), the feel's pass, the
 /// grips' sound shared with the cable's player, Bluetooth's haptics reports.
+#[cfg(target_os = "macos")]
 struct DualSense {
     reports: Option<Reports>,
     pass: Pass,
@@ -528,6 +541,7 @@ struct DualSense {
     wireless: Wireless,
 }
 
+#[cfg(target_os = "macos")]
 impl DualSense {
     /// One pass: the feel when there is one (the report with its extras; the grips on the cable's sound device or in
     /// Bluetooth's reports), else the motors as before with what the feel set given back once. The time to the next
@@ -578,6 +592,7 @@ impl DualSense {
 /// macOS 26.6.2, docs/notes/rumble-crash.md), any other controller through its haptics. The report's device is opened
 /// on the rumble thread, at the first strength.
 enum Out {
+    #[cfg(target_os = "macos")]
     DualSense(Box<DualSense>),
     Haptics(Haptics),
 }
@@ -596,6 +611,7 @@ impl Out {
                 _ => false,
             }
         };
+        #[cfg(target_os = "macos")]
         if dualsense {
             let sound = Arc::new(Sound::new(sound));
             return Some(Out::DualSense(Box::new(DualSense { reports: None, pass: Pass::default(), sound, wireless: Wireless::default() })));
@@ -605,15 +621,23 @@ impl Out {
     }
 
     /// One pass; the time to the next.
+    #[cfg(target_os = "macos")]
     fn play(&mut self, want: &Want, now: Instant, cable: &mut CableSlot) -> Result<Duration, Fault> {
         match self {
             Out::DualSense(d) => d.play(want, now, cable),
             Out::Haptics(h) => h.play(want.strengths).map(|()| RUMBLE_LOOK),
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    fn play(&mut self, want: &Want, _now: Instant) -> Result<Duration, Fault> {
+        match self {
+            Out::Haptics(h) => h.play(want.strengths).map(|()| RUMBLE_LOOK),
+        }
+    }
 
     fn stop(&mut self) {
         match self {
+            #[cfg(target_os = "macos")]
             Out::DualSense(d) => d.stop(),
             Out::Haptics(h) => h.stop(),
         }

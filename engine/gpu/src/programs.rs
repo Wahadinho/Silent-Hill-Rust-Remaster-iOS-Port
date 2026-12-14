@@ -98,7 +98,7 @@ pub fn pack(folder: &std::path::Path, out: &std::path::Path) -> Result<String, S
             .map(|part| {
                 let (dictionary, read) = (&dictionary, &read);
                 scope.spawn(move || {
-                    let mut pack = if dictionary.is_empty() { zstd::bulk::Compressor::new(19) } else { zstd::bulk::Compressor::with_dictionary(19, dictionary) }.map_err(|e| e.to_string())?;
+                    let mut pack = if dictionary.is_empty() { zstd::bulk::Compressor::new(if cfg!(target_os = "ios") { 3 } else { 19 }) } else { zstd::bulk::Compressor::with_dictionary(if cfg!(target_os = "ios") { 3 } else { 19 }, dictionary) }.map_err(|e| e.to_string())?;
                     part.iter()
                         .map(|(_, key)| {
                             let (bytes, facts) = read(key)?;
