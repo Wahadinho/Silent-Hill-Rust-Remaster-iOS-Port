@@ -79,5 +79,5 @@ Run the automated packaging script from inside the `silent-hill-rust-remaster` d
    * Copy the pre-built **`data`** folder directly into **Silent Hill: RR** (so the path is `Silent Hill: RR/data`).
 3. **Launch & Configure**:
    * Open **Silent Hill: RR**. Apple **Game Mode** will engage automatically.
-   * Tap **`HUD`** along the top edge at any time to customize individual button positions, button sizes, or switch between **Floating 360° Analog** and **Classic D-Pad**.
+   * Controls automatically fade out during cutscenes or after 3.5 seconds of inactivity and reappear on touch. Tap **`HUD`** along the top edge at any time to customize individual button positions, button sizes, or switch between **Auto-Hide / Always On** and **Floating 360° Analog / Classic D-Pad**.
    * Access **OPTION** on the title screen to configure widescreen graphics settings (*Resolution, Screen Scale, Lighting, Grounding, Sound: Clear/Original, Brightness*).

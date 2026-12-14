@@ -103,6 +103,7 @@ pub struct TouchConfig {
     pub selected: ControlId,
     pub edit_mode: bool,
     pub use_dpad: bool, // false = Floating Analog, true = Classic D-Pad
+    pub auto_hide: bool,
 }
 
 impl Default for TouchConfig {
@@ -128,6 +129,7 @@ impl Default for TouchConfig {
             selected: ControlId::Cross,
             edit_mode: false,
             use_dpad: false,
+            auto_hide: true,
         }
     }
 }
@@ -146,6 +148,10 @@ impl TouchConfig {
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("dpad=") {
                 cfg.use_dpad = v.trim() == "1";
+                continue;
+            }
+            if let Some(v) = line.strip_prefix("autohide=") {
+                cfg.auto_hide = v.trim() != "0";
                 continue;
             }
             let parts: Vec<&str> = line.split(',').collect();
@@ -171,7 +177,7 @@ impl TouchConfig {
 
     pub fn save(&self) {
         let Some(path) = Self::file_path() else { return };
-        let mut out = format!("dpad={}\n", if self.use_dpad { 1 } else { 0 });
+        let mut out = format!("dpad={}\nautohide={}\n", if self.use_dpad { 1 } else { 0 }, if self.auto_hide { 1 } else { 0 });
         for (i, p) in self.items.iter().enumerate() {
             out.push_str(&format!("{i},{:.4},{:.4},{:.3}\n", p.x, p.y, p.scale));
         }
@@ -297,6 +303,23 @@ impl TouchPad {
 
     pub fn pressed_mask(&self) -> u32 {
         self.state.lock().map(|s| s.pressed_mask).unwrap_or(0)
+    }
+
+    /// Glatki fade-out faktor (0.0 .. 1.0) nakon 3.5s neaktivnosti (sinematici / pauze).
+    pub fn hud_visibility_alpha(&self) -> f64 {
+        let Ok(s) = self.state.lock() else { return 1.0 };
+        if s.cfg.edit_mode || !s.cfg.auto_hide || !s.fingers.is_empty() || s.aim_toggled {
+            return 1.0;
+        }
+        let Some(last) = s.last_event else { return 0.0 };
+        let idle = (CACurrentMediaTime() - last).max(0.0);
+        if idle <= 3.5 {
+            1.0
+        } else if idle >= 4.2 {
+            0.0
+        } else {
+            1.0 - (idle - 3.5) / 0.7
+        }
     }
 
     pub fn left_stick_visual(&self) -> ([f32; 2], [f32; 2]) {

@@ -1,0 +1,136 @@
+diff --git a/engine/platform/src/controllers/touch.rs b/engine/platform/src/controllers/touch.rs
+index c89e881..f51931e 100644
+--- a/engine/platform/src/controllers/touch.rs
++++ b/engine/platform/src/controllers/touch.rs
+@@ -103,6 +103,7 @@ pub struct TouchConfig {
+     pub selected: ControlId,
+     pub edit_mode: bool,
+     pub use_dpad: bool, // false = Floating Analog, true = Classic D-Pad
++    pub auto_hide: bool,
+ }
+ 
+ impl Default for TouchConfig {
+@@ -128,6 +129,7 @@ impl Default for TouchConfig {
+             selected: ControlId::Cross,
+             edit_mode: false,
+             use_dpad: false,
++            auto_hide: true,
+         }
+     }
+ }
+@@ -148,6 +150,10 @@ impl TouchConfig {
+                 cfg.use_dpad = v.trim() == "1";
+                 continue;
+             }
++            if let Some(v) = line.strip_prefix("autohide=") {
++                cfg.auto_hide = v.trim() != "0";
++                continue;
++            }
+             let parts: Vec<&str> = line.split(',').collect();
+             if parts.len() == 4 {
+                 if let (Ok(idx), Ok(x), Ok(y), Ok(sc)) = (
+@@ -171,7 +177,7 @@ impl TouchConfig {
+ 
+     pub fn save(&self) {
+         let Some(path) = Self::file_path() else { return };
+-        let mut out = format!("dpad={}\n", if self.use_dpad { 1 } else { 0 });
++        let mut out = format!("dpad={}\nautohide={}\n", if self.use_dpad { 1 } else { 0 }, if self.auto_hide { 1 } else { 0 });
+         for (i, p) in self.items.iter().enumerate() {
+             out.push_str(&format!("{i},{:.4},{:.4},{:.3}\n", p.x, p.y, p.scale));
+         }
+@@ -299,6 +305,23 @@ impl TouchPad {
+         self.state.lock().map(|s| s.pressed_mask).unwrap_or(0)
+     }
+ 
++    /// Glatki fade-out faktor (0.0 .. 1.0) nakon 3.5s neaktivnosti (sinematici / pauze).
++    pub fn hud_visibility_alpha(&self) -> f64 {
++        let Ok(s) = self.state.lock() else { return 1.0 };
++        if s.cfg.edit_mode || !s.cfg.auto_hide || !s.fingers.is_empty() || s.aim_toggled {
++            return 1.0;
++        }
++        let Some(last) = s.last_event else { return 0.0 };
++        let idle = (CACurrentMediaTime() - last).max(0.0);
++        if idle <= 3.5 {
++            1.0
++        } else if idle >= 4.2 {
++            0.0
++        } else {
++            1.0 - (idle - 3.5) / 0.7
++        }
++    }
++
+     pub fn left_stick_visual(&self) -> ([f32; 2], [f32; 2]) {
+         self.state
+             .lock()
+diff --git a/engine/platform/src/ios.rs b/engine/platform/src/ios.rs
+index b26cd9c..3038e64 100644
+--- a/engine/platform/src/ios.rs
++++ b/engine/platform/src/ios.rs
+@@ -381,7 +381,7 @@ fn add_touch_hud(
+         // Lebdeci Liquid Glass Editor (izbor dugmeta, velicina, Floating Analog / D-Pad swap)
+         if cfg.edit_mode {
+             let pw = 350.0;
+-            let ph = 194.0;
++            let ph = 240.0;
+             let px = (w - pw) * 0.5;
+             let py = 0.14 * h;
+             let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px, py), CGSize::new(pw, ph)), 22.0, "", 12.0, 0.80, true);
+@@ -398,8 +398,11 @@ fn add_touch_hud(
+             let mode_lbl = if cfg.use_dpad { "MOVE MODE: CLASSIC D-PAD  ⇄" } else { "MOVE MODE: FLOATING ANALOG  ⇄" };
+             let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 16.0, py + 96.0), CGSize::new(pw - 32.0, 36.0)), 18.0, mode_lbl, 12.0, 0.52, true);
+ 
+-            let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 16.0, py + 144.0), CGSize::new(152.0, 36.0)), 18.0, "RESET ALL", 12.0, 0.52, false);
+-            let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 182.0, py + 144.0), CGSize::new(152.0, 36.0)), 18.0, "SAVE & DONE", 12.0, 0.68, true);
++            let hide_lbl = if cfg.auto_hide { "VISIBILITY: AUTO-HIDE (4s)  ⇄" } else { "VISIBILITY: ALWAYS ON  ⇄" };
++            let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 16.0, py + 142.0), CGSize::new(pw - 32.0, 36.0)), 18.0, hide_lbl, 12.0, 0.52, true);
++
++            let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 16.0, py + 190.0), CGSize::new(152.0, 36.0)), 18.0, "RESET ALL", 12.0, 0.52, false);
++            let _ = make_glass_pill(view, CGRect::new(CGPoint::new(px + 182.0, py + 190.0), CGSize::new(152.0, 36.0)), 18.0, "SAVE & DONE", 12.0, 0.68, true);
+         }
+     }
+ 
+@@ -438,7 +441,7 @@ unsafe extern "C" fn handle_touch_event(view: *mut AnyObject, _sel: Sel, touches
+                             let px_y = f64::from(ny) * h;
+                             let panel_x = (w - 350.0) * 0.5;
+                             let panel_y = 0.14 * h;
+-                            if px_x >= panel_x && px_x <= panel_x + 350.0 && px_y >= panel_y && px_y <= panel_y + 194.0 {
++                            if px_x >= panel_x && px_x <= panel_x + 350.0 && px_y >= panel_y && px_y <= panel_y + 240.0 {
+                                 let rx = px_x - panel_x;
+                                 let ry = px_y - panel_y;
+                                 trigger_ios_haptic();
+@@ -456,16 +459,20 @@ unsafe extern "C" fn handle_touch_event(view: *mut AnyObject, _sel: Sel, touches
+                                     }
+                                 } else if ry >= 94.0 && ry <= 134.0 {
+                                     rt.touch.update_config(|c| c.use_dpad = !c.use_dpad);
+-                                } else if ry >= 142.0 && ry <= 184.0 {
++                                } else if ry >= 140.0 && ry <= 180.0 {
++                                    rt.touch.update_config(|c| c.auto_hide = !c.auto_hide);
++                                } else if ry >= 188.0 && ry <= 230.0 {
+                                     if rx <= 172.0 {
+                                         rt.touch.update_config(|c| {
+                                             let em = c.edit_mode;
+                                             let sel = c.selected;
+                                             let dp = c.use_dpad;
++                                            let ah = c.auto_hide;
+                                             *c = crate::controllers::touch::TouchConfig::default();
+                                             c.edit_mode = em;
+                                             c.selected = sel;
+                                             c.use_dpad = dp;
++                                            c.auto_hide = ah;
+                                         });
+                                     } else {
+                                         rt.touch.update_config(|c| c.edit_mode = false);
+@@ -736,6 +743,13 @@ unsafe extern "C" fn on_tick(_this: *mut AnyObject, _sel: Sel, _sender: *mut Any
+             }
+ 
+             let cfg = rt.touch.config();
++            let hud_alpha = rt.touch.hud_visibility_alpha();
++            let subs: Retained<AnyObject> = msg_send![&*rt.ui_view, subviews];
++            let sub_cnt: usize = msg_send![&*subs, count];
++            for i in 0..sub_cnt {
++                let sub: Retained<AnyObject> = msg_send![&*subs, objectAtIndex: i];
++                let _: () = msg_send![&*sub, setAlpha: hud_alpha];
++            }
+             let mask = rt.touch.pressed_mask();
+             if mask != rt.prev_mask {
+                 for idx in 1..crate::controllers::touch::BTN_COUNT {

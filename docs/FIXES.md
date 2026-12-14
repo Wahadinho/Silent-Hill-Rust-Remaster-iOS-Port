@@ -26,4 +26,5 @@ This document details every engineering modification required to port **Silent H
 * **Aim (`R2`) Toggle**: Made `AIM` (`R2`) a latching toggle button that highlights when active, allowing one-thumb aiming while pressing `✕` to fire.
 * **Ergonomic Mobile Thumb-Arc & Step Placement**: Positioned `✕`, `□`, `○`, `△`, and `AIM` along a natural right-thumb arc, and placed `◀ STEP` (`L1`) and `STEP ▶` (`R1`) directly above the left analog stick.
 * **Per-Button Live Customization & Persistence**: Every control (`11` total) has independent `(x, y)` coordinates and scale (`65%`–`150%`), editable in real time via the `HUD` button and saved to `Documents/touch_layout_v3.txt`.
+* **Cinematic Auto-Hide HUD**: Smoothly fades controls to `0%` opacity after 3.5 seconds of touch inactivity (such as during FMVs and in-engine cutscenes) and restores them instantaneously upon touch, configurable via `VISIBILITY: AUTO-HIDE (4s)` / `ALWAYS ON`.
 * **Tactile & Visual Feedback**: Added `UIImpactFeedbackGenerator` haptics and visual scale/alpha compression (`0.88x`) on every button press.
